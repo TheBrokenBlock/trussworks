@@ -1,0 +1,305 @@
+"use strict";
+/* Headless tests for TrussWorks physics/logic. Stubs the DOM, loads the
+   real inline script from index.html, drives the real solver. */
+const fs=require("fs"),vm=require("vm"),path=require("path");
+const html=fs.readFileSync(path.join(__dirname,"..","index.html"),"utf8");
+const js=html.match(/<script>([\s\S]*?)<\/script>/)[1];
+
+function makeEl(){
+ const el={
+  style:{},dataset:{},children:[],value:"",textContent:"",innerHTML:"",
+  classList:{add(){},remove(){},toggle(){},contains(){return false}},
+  addEventListener(){},append(){},appendChild(){},click(){},
+  querySelector(){return makeEl()},querySelectorAll(){return[]},
+  getBoundingClientRect(){return{width:1000,height:700}},
+  getContext(){return new Proxy({},{get:(t,p)=>{
+     if(p==="createLinearGradient")return()=>({addColorStop(){}});
+     if(p==="measureText")return()=>({width:10});
+     return()=>{};
+  },set:()=>true})},
+  setPointerCapture(){},focus(){}
+ };
+ return el;
+}
+const els={};
+const store={};
+const sandbox={
+ console,Math,JSON,Date,performance,setTimeout,clearTimeout,setInterval:()=>0,
+ requestAnimationFrame:()=>0,
+ localStorage:{getItem:k=>store[k]||null,setItem:(k,v)=>store[k]=v},
+ document:{
+   querySelector:s=>els[s]||(els[s]=makeEl()),
+   querySelectorAll:()=>[],
+   createElement:()=>makeEl(),
+   activeElement:{tagName:"BODY"}
+ },
+ window:{addEventListener(){},devicePixelRatio:1},
+ navigator:{},Blob:function(){},URL:{createObjectURL:()=>"",revokeObjectURL(){}},
+ prompt:()=>"test",btoa:s=>Buffer.from(s,"binary").toString("base64"),
+ atob:s=>Buffer.from(s,"base64").toString("binary"),
+ escape,unescape
+};
+sandbox.globalThis=sandbox;
+vm.createContext(sandbox);
+vm.runInContext(js,sandbox);
+const TW=sandbox.TrussWorks;
+if(!TW){console.error("FAIL: TrussWorks API not exposed");process.exit(1);}
+const S=TW.S;
+let pass=0,fail=0;
+function check(name,cond,extra){
+ if(cond){pass++;console.log("  ok  "+name+(extra?" — "+extra:""));}
+ else{fail++;console.log("FAIL  "+name+(extra?" — "+extra:""));}
+}
+function reset(dim){
+ S.nodes=[];S.members=[];S.weights=[];S.level=null;S.mode="sandbox";
+ S.dim=dim||2;S.physics="simple";S.failure="snap";S.fatigue=false;
+ S.wind=0;S.gust=false;S.collision=true;S.testing=false;S.sim=null;
+ S.selected.clear();S.selMembers.clear();
+}
+function run(sim,seconds){
+ const steps=Math.round(seconds*60);
+ for(let i=0;i<steps;i++)TW.simStep(sim,1/60);
+ return sim;
+}
+function maxRatio(sim){return Math.max(0,...sim.members.filter(m=>!m.broken).map(m=>m.ratio));}
+
+console.log("== materials ==");
+{
+ const rope=TW.memberProps({mat:"rope"});
+ const cable=TW.memberProps({mat:"cable"});
+ const conc=TW.memberProps({mat:"concrete"});
+ check("rope zero compression",rope.compression===0);
+ check("rope good tension",rope.tension>10000);
+ check("cable stronger tension than rope",cable.tension>rope.tension*3);
+ check("concrete compression >> tension",conc.compression>conc.tension*8);
+ check("rope/cable longest maxLen",rope.maxLen>=30&&cable.maxLen>=30&&TW.memberProps({mat:"wood"}).maxLen<rope.maxLen);
+ const carbon=TW.memberProps({mat:"steel",steel:"carbon",section:"hollowSquare",dia:0.14});
+ const qt=TW.memberProps({mat:"steel",steel:"qt",section:"hollowSquare",dia:0.14});
+ const big=TW.memberProps({mat:"steel",steel:"carbon",section:"hollowSquare",dia:0.28});
+ const solid=TW.memberProps({mat:"steel",steel:"carbon",section:"solidSquare",dia:0.14});
+ check("Q&T steel stronger + pricier than carbon",qt.tension>carbon.tension*2&&qt.costPerM>carbon.costPerM);
+ check("bigger diameter stronger",big.tension>carbon.tension*3);
+ check("solid section stronger than hollow same dia",solid.tension>carbon.tension);
+ const hollowRound=TW.memberProps({mat:"steel",section:"hollowRound",dia:0.14});
+ check("hollow round section works",hollowRound.tension>0&&hollowRound.inertiaMul>0);
+ check("buckling: long member weaker in compression",
+   TW.bucklingFactor({mat:"steel"},12,carbon,true)<TW.bucklingFactor({mat:"steel"},3,carbon,true));
+}
+
+console.log("== truss bridge holds load ==");
+{
+ reset();TW.loadExample("bridge",true);
+ S.weights.push({id:9999,x:8,y:5.2,z:0,mass:800,r:0.55});
+ const sim=run(TW.makeSim(),5);
+ check("example bridge: no members broken under 800kg",sim.brokenCount===0,"broken="+sim.brokenCount);
+ check("example bridge: stress ratio sane",maxRatio(sim)<1,"maxRatio="+maxRatio(sim).toFixed(2));
+ const midY=Math.min(...sim.nodes.map(n=>n.y));
+ check("example bridge: deck didn't collapse",midY>2.5,"minY="+midY.toFixed(2));
+}
+console.log("== weak structure breaks ==");
+{
+ reset();
+ const a=TW.addNode(0,4,0,true),b=TW.addNode(10,4,0,true),c=TW.addNode(5,4,0,false);
+ TW.addMember(a.id,c.id,"wood");TW.addMember(c.id,b.id,"wood"); /* flat beam, no truss */
+ S.weights.push({id:9998,x:5,y:4.9,z:0,mass:3000,r:0.55});
+ const sim=run(TW.makeSim(),4);
+ check("single wood beam under 3t breaks or sags badly",
+   sim.brokenCount>0||Math.min(...sim.nodes.map(n=>n.y))<2.5,
+   "broken="+sim.brokenCount);
+}
+console.log("== rope folds in compression, holds in tension ==");
+{
+ reset();
+ const top=TW.addNode(0,6,0,true),hang=TW.addNode(0,2,0,false);
+ TW.addMember(top.id,hang.id,"rope");
+ S.weights.push({id:9997,x:0,y:1.2,z:0,mass:500,r:0.5});
+ let sim=run(TW.makeSim(),3);
+ const hn=sim.byId[hang.id];
+ check("rope in tension holds weight",hn.y>0.8&&sim.brokenCount===0,"nodeY="+hn.y.toFixed(2));
+ reset();
+ const base=TW.addNode(0,0,0,true),topN=TW.addNode(0,4,0,false);
+ TW.addMember(base.id,topN.id,"rope");
+ S.weights.push({id:9996,x:0,y:4.6,z:0,mass:800,r:0.5});
+ sim=run(TW.makeSim(),3);
+ const tn=sim.byId[topN.id];
+ check("rope in compression folds (node falls)",tn.y<2.5,"nodeY="+tn.y.toFixed(2));
+}
+console.log("== concrete arch-ish compression vs tension ==");
+{
+ reset();
+ const a=TW.addNode(0,0,0,true),b=TW.addNode(0,3,0,false);
+ TW.addMember(a.id,b.id,"concrete");
+ S.weights.push({id:9995,x:0,y:3.6,z:0,mass:4000,r:0.5});
+ const sim=run(TW.makeSim(),3);
+ check("concrete column carries 4t compression",sim.brokenCount===0&&sim.byId[b.id].y>2.4,
+   "y="+sim.byId[b.id].y.toFixed(2));
+}
+console.log("== bend vs snap ==");
+{
+ function overload(failure,physics){
+   reset();S.failure=failure;S.physics=physics;
+   const a=TW.addNode(0,4,0,true),b=TW.addNode(6,4,0,true),c=TW.addNode(3,4,0,false);
+   TW.addMember(a.id,c.id,"steel");TW.addMember(c.id,b.id,"steel");
+   S.weights.push({id:9994,x:3,y:4.9,z:0,mass:9000,r:0.55});
+   return run(TW.makeSim(),2.5);
+ }
+ const snap=overload("snap","simple");
+ check("snap mode: overloaded steel breaks",snap.brokenCount>0,"broken="+snap.brokenCount);
+ const bendSimple=overload("bend","simple");
+ check("bend+simple: breaks with faked-bend ghost",
+   bendSimple.members.some(m=>m.broken&&m.ghost>0));
+ const bendAdv=overload("bend","advanced");
+ check("bend+advanced: yields (bendDamage>0, stiffness decayed)",
+   bendAdv.members.some(m=>m.bendDamage>0&&m.stiffMul<1),
+   "bend="+bendAdv.members.map(m=>m.bendDamage.toFixed(2)).join(","));
+}
+console.log("== metal fatigue ==");
+{
+ reset();S.physics="advanced";S.fatigue=true;S.failure="bend";
+ const a=TW.addNode(0,0,0,true),b=TW.addNode(0,10,0,false),c=TW.addNode(3,0,0,true),d=TW.addNode(0,5,0,false);
+ TW.addMember(a.id,d.id,"steel",{dia:0.055});TW.addMember(d.id,b.id,"steel",{dia:0.055});
+ TW.addMember(c.id,d.id,"steel",{dia:0.055});TW.addMember(c.id,b.id,"steel",{dia:0.055});
+ S.wind=40;S.gust=true;
+ const sim=run(TW.makeSim(),25);
+ const dmg=Math.max(...sim.members.map(m=>m.fatigueDamage));
+ check("gusting wind accumulates fatigue damage",dmg>0.01,"maxDamage="+dmg.toFixed(3));
+ reset();S.physics="advanced";S.fatigue=false;
+ const a2=TW.addNode(0,0,0,true),b2=TW.addNode(0,8,0,false),c2=TW.addNode(3,0,0,true);
+ TW.addMember(a2.id,b2.id,"steel");TW.addMember(c2.id,b2.id,"steel");
+ S.wind=34;S.gust=true;
+ const sim2=run(TW.makeSim(),10);
+ check("fatigue off = no fatigue damage",Math.max(...sim2.members.map(m=>m.fatigueDamage))===0);
+}
+console.log("== tower + wind ==");
+{
+ reset();TW.loadExample("tower",true);
+ S.wind=20;S.gust=true;
+ const sim=run(TW.makeSim(),10);
+ const topY=Math.max(...sim.nodes.map(n=>n.y));
+ check("example tower survives 20 wind gusts",topY>14,"topY="+topY.toFixed(1)+" broken="+sim.brokenCount);
+}
+console.log("== level: truck crossing ==");
+{
+ reset();
+ TW.loadLevel(TW.LEVELS[0]);
+ /* build a proper truss over the 12m gap using anchors at 0 and 12 */
+ const bot=[],top=[];
+ for(let i=0;i<=6;i++)bot.push(i===0?S.nodes.find(n=>n.x===0&&n.y===0)
+   :i===6?S.nodes.find(n=>n.x===12&&n.y===0):TW.addNode(i*2,0,0,false));
+ for(let i=0;i<=6;i++)top.push(TW.addNode(i*2,2.6,0,false));
+ for(let i=0;i<6;i++){
+   TW.addMember(bot[i].id,bot[i+1].id,"deck");
+   TW.addMember(top[i].id,top[i+1].id,"wood");
+   TW.addMember(bot[i].id,top[i].id,"wood");
+   TW.addMember(bot[i].id,top[i+1].id,"wood");
+   TW.addMember(top[i].id,bot[i+1].id,"wood");
+ }
+ TW.addMember(bot[6].id,top[6].id,"wood");
+ const sim=run(TW.makeSim(),16);
+ check("truck crosses level 1 truss",sim.vehicleDone===true,
+   "vehX="+(sim.weights.find(w=>w.vehicle)||{}).x?.toFixed(1)+" broken="+sim.brokenCount);
+ check("level cost computed",TW.totalCost()>0,"cost=$"+TW.totalCost());
+}
+console.log("== 3D physics ==");
+{
+ reset(3);
+ const a=TW.addNode(0,0,0,true),b=TW.addNode(4,0,0,true),c=TW.addNode(4,0,4,true),d=TW.addNode(0,0,4,true);
+ const t=TW.addNode(2,4,2,false);
+ for(const n of[a,b,c,d])TW.addMember(n.id,t.id,"steel");
+ S.weights.push({id:9993,x:2,y:4.7,z:2,mass:600,r:0.5});
+ const sim=run(TW.makeSim(),4);
+ check("3D pyramid holds load",sim.brokenCount===0&&sim.byId[t.id].y>3.2,
+   "apexY="+sim.byId[t.id].y.toFixed(2));
+}
+console.log("== repeat floors linked ==");
+{
+ reset();
+ const l=TW.addNode(-3,0,0,true),r=TW.addNode(3,0,0,true);
+ const l2=TW.addNode(-3,3,0,false),r2=TW.addNode(3,3,0,false);
+ TW.addMember(l.id,l2.id,"steel");TW.addMember(r.id,r2.id,"steel");
+ TW.addMember(l2.id,r2.id,"steel");TW.addMember(l.id,r2.id,"steel");
+ S.selected=new Set([l.id,r.id,l2.id,r2.id]);
+ S.repeatCount=3;S.repeatH=3;
+ TW.repeatFloors();
+ const before=S.nodes.length;
+ check("repeat floors stamped nodes",before>4,"nodes="+before);
+ const topNode=S.nodes.reduce((m,n)=>n.y>m.y?n:m);
+ check("repeat floors reach expected height",topNode.y>=11.9,"topY="+topNode.y);
+ /* edit original material -> repeats follow */
+ const orig=S.members.find(m=>!m.repeatOf&&m.mat==="steel");
+ orig.mat="wood";TW.syncRepeats();
+ check("editing original updates linked repeats",
+   S.members.filter(m=>m.repeatOf===orig.id).every(m=>m.mat==="wood"));
+ /* move original node -> repeats follow */
+ l2.x=-3.6;TW.syncRepeats();
+ check("moving original node moves repeats",
+   S.nodes.filter(n=>n.repeatOf===l2.id).every(n=>Math.abs(n.x+3.6)<0.001));
+}
+console.log("== import/export roundtrip ==");
+{
+ reset();TW.loadExample("arch",true);
+ const n0=S.nodes.length,m0=S.members.length,c0=TW.totalCost();
+ const code=TW.exportCode();
+ check("export code has TW1 prefix",code.startsWith("TW1:"));
+ reset();TW.importCode(code);
+ check("import restores nodes/members/cost",
+   S.nodes.length===n0&&S.members.length===m0&&TW.totalCost()===c0);
+ let threw=false;
+ try{TW.importCode("TW1:not-valid!!!");}catch(e){threw=true;}
+ check("bad code rejected",threw);
+}
+console.log("== collision toggle ==");
+{
+ function drop(collision){
+   reset();S.collision=collision;
+   const a=TW.addNode(0,2,0,true),b=TW.addNode(6,2,0,true);
+   TW.addMember(a.id,b.id,"steel");
+   S.weights.push({id:9992,x:3,y:5,z:0,mass:100,r:0.5});
+   const sim=run(TW.makeSim(),2.5);
+   return sim.weights[0].y;
+ }
+ check("collision on: weight rests on member",drop(true)>1.8);
+ check("collision off: weight falls through",drop(false)<0.8);
+}
+
+console.log("== editor tools ==");
+{
+ const pts=TW.parabolaPoints({x:0,y:0,z:0},{x:10,y:3,z:0});
+ check("parabola peaks mid-span, ends at base",
+   pts[5].y>2.9&&Math.abs(pts[10].y)<0.01&&Math.abs(pts[0].y)<0.01);
+ const lp=TW.linePoints({x:0,y:0,z:0},{x:10,y:0,z:0});
+ check("line fill segments every ~2m",lp.length===6,"pts="+lp.length);
+ reset();S.symmetry=true;S.symX=5;
+ const a=TW.addNode(2,0,0,true),b=TW.addNode(2,3,0,false);
+ TW.createMemberWithSymmetry(a,b);
+ check("symmetry mirrors member",S.members.length===2&&S.nodes.length===4,
+   "members="+S.members.length+" nodes="+S.nodes.length);
+ S.symmetry=false;
+ check("max length enforced (wood 7m)",TW.checkLen({x:0,y:0,z:0},{x:20,y:0,z:0},"wood")===false);
+ check("rope allows 20m",TW.checkLen({x:0,y:0,z:0},{x:20,y:0,z:0},"rope")===true);
+ reset();TW.loadExample("tower",true);
+ S.selected=new Set(S.nodes.slice(0,4).map(n=>n.id));
+ const m0=S.members.length;
+ TW.copySelection();TW.pasteClipboard(10,0);
+ check("copy/paste duplicates selection",S.members.length>m0);
+}
+console.log("== advanced segment stress ==");
+{
+ reset();S.physics="advanced";S.failure="bend";
+ const a=TW.addNode(0,4,0,true),b=TW.addNode(6,4,0,true),c=TW.addNode(3,4,0,false);
+ TW.addMember(a.id,c.id,"steel");TW.addMember(c.id,b.id,"steel");
+ S.weights.push({id:9991,x:3,y:4.9,z:0,mass:9000,r:0.55});
+ const sim=run(TW.makeSim(),2);
+ check("advanced: per-segment stress tracked",
+   sim.members.every(m=>Array.isArray(m.segStress)&&m.segStress.length===3));
+}
+console.log("== all levels load ==");
+{
+ for(const lv of TW.LEVELS){
+   reset();TW.loadLevel(lv);
+   check("level "+lv.id+" anchors+budget",S.nodes.length>=4&&lv.budget>0);
+ }
+}
+
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail?1:0);

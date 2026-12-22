@@ -1,0 +1,1605 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>TrussWorks — Bridge &amp; Skyscraper Builder</title>
+<style>
+:root{--bg:#10151d;--panel:#1a222f;--panel2:#222e40;--line:#33445c;--text:#e8eef6;--muted:#9db0c6;--accent:#ffb340;--accent2:#4fc3f7;--good:#69d97a;--bad:#ff6b5e;--btn:#26344a;--btnH:#30435f}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+#app{display:flex;flex-direction:column;height:100dvh}
+header{display:flex;align-items:center;gap:6px;padding:6px 8px;background:var(--panel);border-bottom:1px solid var(--line);flex-wrap:wrap;z-index:30}
+.logo{font-weight:800;font-size:18px;letter-spacing:.3px;margin-right:2px}
+.logo span{color:var(--accent)}
+button,select,input[type=text],input[type=number]{background:var(--btn);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:7px 10px;font-size:14px;cursor:pointer;min-height:38px}
+button:hover{background:var(--btnH)}
+button.on{background:var(--accent);color:#1a1200;border-color:var(--accent);font-weight:700}
+button.on.blue{background:var(--accent2);color:#04222e;border-color:var(--accent2)}
+button:disabled{opacity:.45;cursor:default}
+.seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg button{border:0;border-radius:0}
+.spacer{flex:1}
+#advBar{display:none;gap:10px;padding:6px 8px;background:var(--panel2);border-bottom:1px solid var(--line);flex-wrap:wrap;align-items:flex-end;z-index:29}
+#advBar.show{display:flex}
+.advGroup{display:flex;flex-direction:column;gap:3px}
+.advGroup>label{font-size:10px;text-transform:uppercase;letter-spacing:1px;color:var(--muted);font-weight:700}
+.advRow{display:flex;gap:4px;align-items:center;flex-wrap:wrap}
+.advRow button{padding:5px 8px;min-height:32px;font-size:13px}
+.advRow select,.advRow input{padding:5px 6px;min-height:32px;font-size:13px}
+input[type=range]{accent-color:var(--accent);width:110px}
+.val{font-size:12px;color:var(--muted);min-width:38px}
+#main{flex:1;display:flex;min-height:0;position:relative}
+#tools{width:118px;background:var(--panel);border-right:1px solid var(--line);padding:8px 6px;display:flex;flex-direction:column;gap:5px;overflow-y:auto;z-index:20}
+#tools h4{margin:6px 2px 2px;font-size:10px;text-transform:uppercase;letter-spacing:1px;color:var(--muted)}
+#tools button{text-align:left;font-size:13px;padding:8px 9px}
+.matBtn{display:flex;align-items:center;gap:7px}
+.sw{width:16px;height:8px;border-radius:3px;flex:none;border:1px solid rgba(255,255,255,.35)}
+#stage{flex:1;position:relative;min-width:0}
+canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none}
+#hud{position:absolute;top:8px;left:8px;background:rgba(16,21,29,.82);border:1px solid var(--line);border-radius:10px;padding:8px 11px;font-size:13px;line-height:1.5;pointer-events:none;max-width:min(78vw,340px)}
+#hud b{color:var(--accent)}
+#msg{position:absolute;bottom:12px;left:50%;transform:translateX(-50%);background:rgba(16,21,29,.9);border:1px solid var(--accent);color:var(--text);border-radius:10px;padding:9px 16px;font-size:14px;display:none;z-index:25;text-align:center;max-width:92vw}
+#hint{position:absolute;bottom:10px;left:10px;background:rgba(16,21,29,.75);border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:12px;color:var(--muted);pointer-events:none;max-width:70vw}
+.modal{position:fixed;inset:0;background:rgba(5,8,12,.72);display:none;align-items:center;justify-content:center;z-index:60;padding:14px}
+.modal.show{display:flex}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;max-width:640px;width:100%;max-height:88dvh;overflow-y:auto;padding:20px}
+.card h2{margin:0 0 8px}
+.card h3{margin:16px 0 6px;color:var(--accent)}
+.card p,.card li{line-height:1.55;font-size:14.5px}
+.card .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+.levelGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px;margin-top:10px}
+.levelCard{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:12px;cursor:pointer;text-align:left;width:100%}
+.levelCard:hover{border-color:var(--accent)}
+.levelCard .t{font-weight:700;font-size:15px}
+.levelCard .d{font-size:12.5px;color:var(--muted);margin-top:4px;line-height:1.45}
+.stars{color:var(--accent);letter-spacing:2px}
+.slotRow{display:flex;gap:6px;align-items:center;margin:6px 0;flex-wrap:wrap}
+.slotRow .nm{flex:1;min-width:120px}
+textarea{width:100%;background:#0c1118;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px;font-family:ui-monospace,monospace;font-size:12px}
+#devlogBody{white-space:pre-wrap;font-size:13px;line-height:1.55}
+.legend{display:flex;gap:8px;align-items:center;font-size:11px;color:var(--muted)}
+.grad{width:110px;height:9px;border-radius:4px;background:linear-gradient(90deg,#3fae5a,#ffd23f,#ff8c2e,#ff3b30)}
+@media (max-width:760px){
+ #tools{position:absolute;left:0;top:0;bottom:0;width:104px;transform:translateX(0);transition:transform .2s;box-shadow:2px 0 14px rgba(0,0,0,.4)}
+ #tools.hidden{transform:translateX(-110%)}
+ .logo{font-size:15px}
+ button,select{padding:7px 8px;font-size:13px}
+ #hud{left:auto;right:8px;font-size:12px}
+}
+</style>
+</head>
+<body>
+<div id="app">
+<header>
+ <button id="toolsToggle" title="Show/hide tools">☰</button>
+ <div class="logo">Truss<span>Works</span></div>
+ <div class="seg" id="modeSeg">
+  <button data-mode="sandbox" class="on">🏗 Sandbox</button>
+  <button data-mode="levels">🎯 Levels</button>
+ </div>
+ <div class="seg" id="dimSeg">
+  <button data-dim="2" class="on">2D</button>
+  <button data-dim="3">3D</button>
+ </div>
+ <button id="testBtn" class="on blue">▶ Test</button>
+ <button id="resetBtn" title="Reset simulation">↺</button>
+ <div class="spacer"></div>
+ <button id="undoBtn" title="Undo (Ctrl+Z)">↩</button>
+ <button id="redoBtn" title="Redo (Ctrl+Y)">↪</button>
+ <button id="saveBtn">💾 Saves</button>
+ <button id="helpBtn">❓ Help</button>
+ <button id="advToggle" title="Advanced settings">⚙ Advanced</button>
+</header>
+<div id="advBar"></div>
+<div id="main">
+ <nav id="tools"></nav>
+ <div id="stage">
+  <canvas id="cv"></canvas>
+  <div id="hud"></div>
+  <div id="hint"></div>
+  <div id="msg"></div>
+ </div>
+</div>
+</div>
+
+<div class="modal" id="levelsModal"><div class="card">
+ <h2>🎯 Levels</h2>
+ <p>Build it, press <b>▶ Test</b>, and see if it survives. Cheaper builds earn more stars. Progress is saved in this browser — export your structures from 💾 Saves so you never lose them.</p>
+ <div class="levelGrid" id="levelGrid"></div>
+ <div class="row"><button onclick="closeModal('levelsModal')">Close</button></div>
+</div></div>
+
+<div class="modal" id="saveModal"><div class="card">
+ <h2>💾 Saves, import &amp; export</h2>
+ <p>Saves live in this browser's <b>localStorage</b> (like cookies, but with much more room). Clearing browser data erases them — so <b>export</b> anything you care about as a file or a copy-paste code. No accounts, nothing leaves your device unless you send the file/code yourself.</p>
+ <h3>Save slots</h3>
+ <div id="slotList"></div>
+ <h3>Export current structure</h3>
+ <div class="row">
+  <button id="exportFileBtn">⬇ Download .json</button>
+  <button id="exportCodeBtn">📋 Copy code</button>
+ </div>
+ <h3>Import</h3>
+ <div class="row">
+  <label style="display:inline-block"><button id="importFileBtn" type="button">⬆ Load .json file</button></label>
+  <input type="file" id="importFile" accept=".json,application/json" style="display:none">
+ </div>
+ <p style="margin:10px 0 4px">…or paste a structure code:</p>
+ <textarea id="importCode" rows="3" placeholder="Paste TrussWorks code here"></textarea>
+ <div class="row"><button id="importCodeBtn">Import code</button>
+ <button onclick="closeModal('saveModal')">Close</button></div>
+</div></div>
+
+<div class="modal" id="helpModal"><div class="card">
+ <h2>❓ How to play</h2>
+ <div id="helpBody"></div>
+ <div class="row">
+  <button id="tutorialBtn">🎓 Replay tutorial</button>
+  <button id="devlogBtn">📓 Dev log</button>
+  <button onclick="closeModal('helpModal')">Close</button>
+ </div>
+</div></div>
+
+<div class="modal" id="devlogModal"><div class="card">
+ <h2>📓 Dev log</h2>
+ <div id="devlogBody"></div>
+ <div class="row"><button onclick="closeModal('devlogModal')">Close</button></div>
+</div></div>
+
+<div class="modal" id="tutorialModal"><div class="card">
+ <h2 id="tutTitle">Welcome to TrussWorks</h2>
+ <p id="tutBody"></p>
+ <div class="row">
+  <button id="tutSkip">Skip tutorial</button>
+  <div class="spacer"></div>
+  <button id="tutNext" class="on">Next →</button>
+ </div>
+</div></div>
+
+<script>
+"use strict";
+/* ============================================================
+   TrussWorks — bridge & skyscraper structure builder
+   Single-file static game. No backend, no accounts.
+   Physics: XPBD constraint solver (real simulation, honest failure).
+   ============================================================ */
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const lerp=(a,b,t)=>a+(b-a)*t;
+const dist3=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y,(a.z||0)-(b.z||0));
+/* ---------------- Materials ----------------
+   Game-scaled engineering values. Force in newtons (game scale),
+   EA = axial stiffness, strengths = max force before failure.
+   Separate tension / compression strengths, per Cayden's spec. */
+const STEELS={
+ carbon:{name:"Carbon steel",yieldMul:1.0,costMul:1.0,desc:"Everyday structural steel"},
+ hsla:{name:"High-strength low-alloy",yieldMul:1.55,costMul:1.7,desc:"Stronger, pricier"},
+ qt:{name:"Quenched & tempered",yieldMul:2.3,costMul:3.1,desc:"Strongest steel, expensive"}
+};
+const SECTIONS={
+ solidSquare:{name:"Solid bar (square)",area:d=>d*d,inertia:d=>Math.pow(d,4)/12,costMul:1},
+ hollowSquare:{name:"Hollow tube (square)",area:d=>d*d-Math.pow(d*0.78,2),inertia:d=>(Math.pow(d,4)-Math.pow(d*0.78,4))/12,costMul:0.85},
+ solidRound:{name:"Solid bar (round)",area:d=>Math.PI*d*d/4,inertia:d=>Math.PI*Math.pow(d,4)/64,costMul:1},
+ hollowRound:{name:"Hollow tube (round)",area:d=>Math.PI/4*(d*d-Math.pow(d*0.78,2)),inertia:d=>Math.PI/64*(Math.pow(d,4)-Math.pow(d*0.78,4)),costMul:0.85}
+};
+/* base: at reference diameter refD. tension/compression = failure force.
+   ea = axial stiffness EA. mass = kg per metre. cost = $ per metre. */
+const MATERIALS={
+ wood:{name:"Wood",color:"#c98d4b",refD:0.22,ea:4.5e6,tension:34000,compression:28000,mass:9,cost:14,maxLen:7,bendable:false,deck:false},
+ steel:{name:"Steel",color:"#9fb6cc",refD:0.14,ea:2.5e7,tension:95000,compression:95000,mass:26,cost:55,maxLen:9,bendable:true,deck:false},
+ concrete:{name:"Concrete",color:"#b8b4ac",refD:0.30,ea:1.5e7,tension:7000,compression:85000,mass:46,cost:30,maxLen:8,bendable:false,deck:false},
+ rope:{name:"Rope",color:"#d9c27a",refD:0.05,ea:3e6,tension:16000,compression:0,mass:1.2,cost:4,maxLen:30,bendable:false,deck:false,tensionOnly:true},
+ cable:{name:"Steel cable",color:"#e6eef7",refD:0.06,ea:1.2e7,tension:72000,compression:0,mass:3.5,cost:22,maxLen:30,bendable:false,deck:false,tensionOnly:true},
+ deck:{name:"Road deck",color:"#5a6472",refD:0.25,ea:1.8e7,tension:80000,compression:80000,mass:30,cost:70,maxLen:6,bendable:true,deck:true}
+};
+function memberProps(m){
+ const base=MATERIALS[m.mat]||MATERIALS.wood;
+ const d=m.dia||base.refD;
+ let areaMul=Math.pow(d/base.refD,2), costMul=areaMul, yieldMul=1, inertiaMul=Math.pow(d/base.refD,4);
+ if(m.mat==="steel"||m.mat==="deck"){
+   const st=STEELS[m.steel||"carbon"]; yieldMul=st.yieldMul; costMul*=st.costMul;
+   const sec=SECTIONS[m.section||"hollowSquare"];
+   const refArea=SECTIONS.hollowSquare.area(base.refD);
+   areaMul=sec.area(d)/refArea;
+   inertiaMul=sec.inertia(d)/SECTIONS.hollowSquare.inertia(base.refD);
+   costMul=areaMul*st.costMul*sec.costMul;
+ }
+ return{
+  ea:base.ea*Math.max(0.05,areaMul),
+  tension:base.tension*areaMul*yieldMul,
+  compression:base.compression*areaMul*yieldMul,
+  massPerM:base.mass*Math.max(0.1,areaMul),
+  costPerM:base.cost*Math.max(0.08,costMul),
+  maxLen:base.maxLen,bendable:base.bendable,tensionOnly:!!base.tensionOnly,
+  isDeck:base.deck,color:base.color,inertiaMul,dia:d
+ };
+}
+/* Buckling: long thin compression members fail below material strength.
+   Advanced physics uses section inertia properly; simple uses a mild factor. */
+function bucklingFactor(m,len,props,advanced){
+ if(props.tensionOnly)return 1;
+ const slenderness=len/Math.max(0.02,props.dia);
+ if(advanced){
+   const crit=55*Math.sqrt(props.inertiaMul)/Math.max(8,slenderness);
+   return clamp(crit,0.12,1);
+ }
+ return clamp(1.15-slenderness/160,0.45,1);
+}
+
+/* ---------------- Levels ---------------- */
+const LEVELS=[
+ {id:"b1",kind:"bridge",name:"First Crossing",desc:"A short 12 m gap. Wood and triangles are your friends.",gap:12,budget:2600,vehicle:650,anchors:[[-2,0],[0,0],[12,0],[14,0]]},
+ {id:"b2",kind:"bridge",name:"The Gorge",desc:"22 m across, heavier truck. Watch the red members — that's stress.",gap:22,budget:5200,vehicle:950,anchors:[[-2,0],[0,0],[22,0],[24,0],[0,-6],[22,-6]]},
+ {id:"b3",kind:"bridge",name:"Cable Country",desc:"34 m span. Rope folds under compression — cables only pull. Use that.",gap:34,budget:9000,vehicle:1100,anchors:[[-3,0],[0,0],[34,0],[37,0],[0,7],[34,7]]},
+ {id:"t1",kind:"tower",name:"Ten Storeys",desc:"Build at least 15 m tall and survive 12 s of wind.",height:15,wind:14,time:12,budget:7000,anchors:[[-4,0],[-2,0],[0,0],[2,0],[4,0]]},
+ {id:"t2",kind:"tower",name:"Storm Tower",desc:"24 m tall in gusting wind. Bend mode shows where to reinforce.",height:24,wind:26,gust:true,time:15,budget:12000,anchors:[[-5,0],[-2.5,0],[0,0],[2.5,0],[5,0]]},
+ {id:"t3",kind:"tower",name:"Fatigue Test",desc:"20 m tower, long gusting storm. Metal fatigue is ON — swaying slowly weakens steel.",height:20,wind:22,gust:true,time:30,fatigue:true,budget:11000,anchors:[[-5,0],[-2.5,0],[0,0],[2.5,0],[5,0]]}
+];
+
+/* ---------------- State ---------------- */
+let nextId=1;
+const S={
+ dim:2, mode:"sandbox", level:null,
+ nodes:[], members:[], weights:[],
+ tool:"member", material:"wood",
+ advanced:false, physics:"simple", fatigue:false, failure:"snap",
+ stressView:true, grid:true, snap:true, gridSize:1, symmetry:false, symX:0,
+ wind:0, gust:false, collision:true, weightMass:400,
+ steel:"carbon", section:"hollowSquare", dia:null,
+ layerZ:0, repeatCount:4, repeatH:3,
+ cam:{x:6,y:4,scale:34,yaw:-0.6,pitch:0.42,dist:34,tx:6,ty:3,tz:0},
+ selected:new Set(), selMembers:new Set(),
+ testing:false, sim:null, time:0, result:null,
+ tutorialStep:-1, unlocked:{}
+};
+function nodeById(id){return S.nodes.find(n=>n.id===id)}
+function addNode(x,y,z,pinned){
+ const n={id:nextId++,x,y,z:z||0,pinned:!!pinned};
+ S.nodes.push(n); return n;
+}
+function addMember(a,b,mat,opts){
+ opts=opts||{};
+ const na=nodeById(a),nb=nodeById(b); if(!na||!nb||a===b)return null;
+ if(S.members.some(m=>(m.a===a&&m.b===b)||(m.a===b&&m.b===a)))return null;
+ const m={id:nextId++,a,b,mat:mat||S.material,
+   steel:opts.steel||S.steel,section:opts.section||S.section,
+   dia:opts.dia!==undefined?opts.dia:S.dia,
+   repeatOf:opts.repeatOf||null,floorGroup:opts.floorGroup||null};
+ m.rest=dist3(na,nb);
+ S.members.push(m); return m;
+}
+function totalCost(){
+ let c=0;
+ for(const m of S.members){const p=memberProps(m);c+=p.costPerM*dist3(nodeById(m.a),nodeById(m.b));}
+ return Math.round(c);
+}
+function structureHeight(){
+ if(!S.nodes.length)return 0;
+ return Math.max(...S.nodes.map(n=>n.y));
+}
+function terrainHeight(x){
+ if(S.level&&S.level.kind==="bridge"){
+   const g=S.level.gap;
+   if(x<0||x>g)return 0;
+   return -14;
+ }
+ return 0;
+}
+/* ---------------- Physics (XPBD) ----------------
+   Real constraint simulation. Members carry axial force; failure when
+   force exceeds tension/compression capacity (with buckling + fatigue).
+   Bend mode (metal only): yielding member keeps pushing with decaying
+   stiffness in advanced physics; in simple physics it breaks and the
+   bend is a visual ghost, exactly as Cayden specified. */
+function makeSim(){
+ const nodes=S.nodes.map(n=>({id:n.id,x:n.x,y:n.y,z:n.z,px:n.x,py:n.y,pz:n.z,
+   vx:0,vy:0,vz:0,pinned:n.pinned,mass:6,invMass:n.pinned?0:1/6,fx:0,fy:0,fz:0}));
+ const byId={}; nodes.forEach(n=>byId[n.id]=n);
+ const members=S.members.map(m=>{
+   const p=memberProps(m),na=byId[m.a],nb=byId[m.b];
+   const len=dist3(na,nb),mass=p.massPerM*len;
+   if(!na.pinned)na.mass+=mass/2; if(!nb.pinned)nb.mass+=mass/2;
+   return{id:m.id,a:m.a,b:m.b,mat:m.mat,props:p,rest:len,lambda:0,force:0,ratio:0,
+     broken:false,bendDamage:0,fatigueDamage:0,plastic:0,stiffMul:1,ratioSmooth:0,
+     segStress:[0,0,0],peakRatio:0,lastExtremum:0,trend:0,prevSigned:0,ghost:0};
+ });
+ nodes.forEach(n=>{n.invMass=n.pinned?0:1/Math.max(2,n.mass)});
+ const weights=S.weights.map(w=>({id:w.id,x:w.x,y:w.y,z:w.z||0,vx:0,vy:0,vz:0,
+   mass:w.mass,r:w.r||0.55,vehicle:!!w.vehicle,grounded:false}));
+ if(S.level&&S.level.kind==="bridge"){
+   weights.push({id:-99,x:-7,y:1.0,z:0,vx:0,vy:0,vz:0,mass:S.level.vehicle,r:0.85,vehicle:true,grounded:false});
+ }
+ return{nodes,byId,members,weights,t:0,failed:false,vehicleDone:false,brokenCount:0};
+}
+function simStep(sim,dt,opts){
+ opts=opts||{};
+ const advanced=S.physics==="advanced";
+ const substeps=advanced?30:14;
+ const h=dt/substeps;
+ const wind=opts.wind!==undefined?opts.wind:S.wind;
+ const gust=opts.gust!==undefined?opts.gust:S.gust;
+ const collision=opts.collision!==undefined?opts.collision:S.collision;
+ for(let s=0;s<substeps;s++){
+  sim.t+=h;
+  const gustMul=gust?(0.55+0.75*Math.max(0,Math.sin(sim.t*0.9)+0.45*Math.sin(sim.t*2.7+1.3))):1;
+  const windF=wind*gustMul;
+  for(const n of sim.nodes){
+   if(n.pinned)continue;
+   n.vy-=9.81*Math.min(1,sim.t/0.7)*h;
+   if(windF){
+     const exposure=clamp((n.y+2)/14,0.15,1.6);
+     n.vx+=windF*exposure*h*0.085;
+     if(S.dim===3)n.vz+=windF*0.04*Math.sin(sim.t*0.6)*h;
+   }
+   const damp=Math.exp(-(advanced?0.35:0.8)*h);
+   n.vx*=damp;n.vy*=damp;n.vz*=damp;
+   n.px=n.x;n.py=n.y;n.pz=n.z;
+   n.x+=n.vx*h;n.y+=n.vy*h;n.z+=n.vz*h;
+   if(S.dim===2)n.z=0;
+  }
+  for(const w of sim.weights){
+   w.vy-=9.81*Math.min(1,sim.t/0.7)*h;
+   if(w.vehicle&&w.grounded)w.vx=lerp(w.vx,3.2,0.06);
+   w.x+=w.vx*h;w.y+=w.vy*h;w.z+=(w.vz||0)*h;
+   if(S.dim===2)w.z=0;
+  }
+  for(const m of sim.members)m.lambda=0;
+  const iters=advanced?2:1;
+  for(let it=0;it<iters;it++){
+   for(const m of sim.members){
+    if(m.broken)continue;
+    const a=sim.byId[m.a],b=sim.byId[m.b];
+    let dx=b.x-a.x,dy=b.y-a.y,dz=b.z-a.z;
+    const len=Math.hypot(dx,dy,dz)||1e-9;
+    const rest=m.rest+m.plastic;
+    const C=len-rest;
+    if(m.props.tensionOnly&&C<=0){m.force=0;continue;}
+    dx/=len;dy/=len;dz/=len;
+    const w=a.invMass+b.invMass; if(w===0)continue;
+    const ea=m.props.ea*m.stiffMul;
+    const alpha=(rest/Math.max(1,ea))/(h*h);
+    const dl=(-C-alpha*m.lambda)/(w+alpha);
+    m.lambda+=dl;
+    a.x-=dx*dl*a.invMass;a.y-=dy*dl*a.invMass;a.z-=dz*dl*a.invMass;
+    b.x+=dx*dl*b.invMass;b.y+=dy*dl*b.invMass;b.z+=dz*dl*b.invMass;
+   }
+   /* ground / terrain */
+   for(const n of sim.nodes){
+    if(n.pinned)continue;
+    const gh=terrainHeight(n.x);
+    if(n.y<gh){n.y=gh;if(n.vy<0)n.vy=0;n.vx*=0.92;}
+   }
+   /* weights vs members + nodes + ground: penalty-force contact.
+      Positional node pushes would explode velocities (push/substep),
+      so contact applies capped impulses; only the weight is nudged out. */
+   for(const w of sim.weights){
+    w.grounded=false;
+    const gh=terrainHeight(w.x)+w.r;
+    if(w.y<gh){w.y=gh;if(w.vy<0)w.vy=0;w.grounded=true;w.vx*=w.vehicle?1:0.94;}
+    if(!collision)continue;
+    const contact=(cx,cy,cz,nodeA,nodeB,t)=>{
+      let nx=w.x-cx,ny=w.y-cy,nz=w.z-cz;
+      const d=Math.hypot(nx,ny,nz),minD=w.r+0.12;
+      if(d>=minD||d<1e-9)return;
+      nx/=d;ny/=d;nz/=d;
+      if(w.vehicle&&ny<0.3)return; /* wheels roll over joints/ends */
+      const pen=minD-d;
+      const vn=w.vx*nx+w.vy*ny+(w.vz||0)*nz;
+      const kC=clamp(34*w.mass,22000,420000);
+      const dampC=Math.min(90000,2*Math.sqrt(kC*w.mass)*0.85);
+      const F=clamp(pen*kC-vn*dampC,0,420000);
+      w.vx+=nx*F/w.mass*h;w.vy+=ny*F/w.mass*h;w.vz=(w.vz||0)+nz*F/w.mass*h;
+      /* XPBD: external force = positional displacement F*h^2/m
+         (velocity impulses would be overwritten by velocity recompute) */
+      if(nodeA&&!nodeA.pinned){const f=F*(1-t)*h*h/Math.max(2,nodeA.mass);
+        nodeA.x-=nx*f;nodeA.y-=ny*f;nodeA.z-=nz*f;}
+      if(nodeB&&!nodeB.pinned){const f=F*t*h*h/Math.max(2,nodeB.mass);
+        nodeB.x-=nx*f;nodeB.y-=ny*f;nodeB.z-=nz*f;}
+      if(ny>0.35)w.grounded=true;
+    };
+    for(const m of sim.members){
+     if(m.broken)continue;
+     const a=sim.byId[m.a],b=sim.byId[m.b];
+     const abx=b.x-a.x,aby=b.y-a.y,abz=b.z-a.z;
+     const t=clamp(((w.x-a.x)*abx+(w.y-a.y)*aby+(w.z-a.z)*abz)/Math.max(1e-9,abx*abx+aby*aby+abz*abz),0,1);
+     contact(a.x+abx*t,a.y+aby*t,a.z+abz*t,a,b,t);
+    }
+   }
+  }
+  for(const n of sim.nodes){
+   if(n.pinned)continue;
+   n.vx=(n.x-n.px)/h;n.vy=(n.y-n.py)/h;n.vz=(n.z-n.pz)/h;
+  }
+ }
+ /* forces, stress ratios, failure (once per frame) */
+ for(const m of sim.members){
+  if(m.broken){m.ratio=0;continue;}
+  const a=sim.byId[m.a],b=sim.byId[m.b];
+  const len=dist3(a,b);
+  /* XPBD lambda -> force. Sign: lambda<0 when stretched (tension). */
+  let force=-m.lambda/(h*h);
+  /* Blend with strain-based estimate for stability of readout */
+  const strain=(len-(m.rest+m.plastic))/Math.max(0.1,m.rest);
+  const strainForce=strain*m.props.ea*m.stiffMul;
+  force=0.55*force+0.45*strainForce;
+  if(m.props.tensionOnly&&force<0)force=0;
+  m.force=force;
+  const fatigueMul=1-0.72*m.fatigueDamage;
+  const capT=m.props.tension*fatigueMul;
+  const capC=m.props.compression*bucklingFactor(m,m.rest,m.props,advanced)*fatigueMul;
+  const ratio=force>=0?force/Math.max(1,capT):-force/Math.max(1,capC);
+  m.ratio=ratio;
+  m.ratioSmooth+=(ratio-m.ratioSmooth)*0.18;
+  m.peakRatio=Math.max(m.peakRatio*0.995,ratio);
+  /* per-segment stress (advanced): bending makes mid-segment differ */
+  if(advanced){
+    const bend=m.bendDamage;
+    m.segStress=[ratio*(1-bend*0.3),ratio*(1+bend*0.85),ratio*(1-bend*0.3)];
+  }else m.segStress=[ratio,ratio,ratio];
+  /* metal fatigue: damage from stress-range cycles (rainflow-lite) */
+  if(S.fatigue&&m.props.bendable){
+    const signed=force>=0?ratio:-ratio;
+    const d=signed-m.prevSigned;
+    const trend=d>0.004?1:(d<-0.004?-1:m.trend);
+    if(trend!==0&&m.trend!==0&&trend!==m.trend){
+      const range=Math.abs(m.prevSigned-m.lastExtremum);
+      if(range>0.055)m.fatigueDamage=clamp(m.fatigueDamage+Math.pow(range,3)*0.32,0,1);
+      m.lastExtremum=m.prevSigned;
+    }
+    m.trend=trend;m.prevSigned=signed;
+  }
+  /* failure */
+  const bendMode=S.failure==="bend"&&m.props.bendable;
+  const failRatio=Math.max(m.ratioSmooth,ratio>2.3?ratio:0);
+  if(failRatio>1){
+    if(bendMode&&advanced){
+      /* keeps pushing, weaker and weaker as it bends */
+      m.bendDamage=clamp(m.bendDamage+(failRatio-1)*dt*1.6,0,1);
+      m.stiffMul=Math.max(0.06,1-m.bendDamage*0.92);
+      m.plastic+=Math.sign(force||1)*(failRatio-1)*dt*0.05;
+      if(m.bendDamage>=1||failRatio>2.4)breakMember(sim,m);
+    }else if(bendMode&&!advanced){
+      /* simple physics: member breaks, bend is faked visually */
+      breakMember(sim,m);m.ghost=1;
+    }else{
+      breakMember(sim,m);
+    }
+  }else if(advanced&&m.bendDamage>0){
+    m.stiffMul=Math.max(0.06,1-m.bendDamage*0.92);
+  }
+ }
+ const veh=sim.weights.find(w=>w.vehicle);
+ if(veh&&S.level&&S.level.kind==="bridge"){
+   if(veh.x>S.level.gap+5&&veh.y>-2)sim.vehicleDone=true;
+   if(veh.y<-10)sim.failed=true;
+ }
+ return sim;
+}
+function breakMember(sim,m){
+ if(m.broken)return;
+ m.broken=true;m.ratio=0;m.force=0;sim.brokenCount++;
+}
+/* ---------------- Camera / projection ---------------- */
+const cv=$("#cv"),ctx=cv.getContext("2d");
+let VW=800,VH=600,DPR=1;
+function resize(){
+ DPR=Math.min(2,window.devicePixelRatio||1);
+ const r=$("#stage").getBoundingClientRect();
+ VW=r.width;VH=r.height;
+ cv.width=VW*DPR;cv.height=VH*DPR;
+}
+window.addEventListener("resize",resize);
+function project(p){
+ if(S.dim===2){
+   return{x:VW/2+(p.x-S.cam.x)*S.cam.scale,y:VH/2-(p.y-S.cam.y)*S.cam.scale,depth:0,scale:S.cam.scale};
+ }
+ const c=S.cam;
+ let x=p.x-c.tx,y=p.y-c.ty,z=(p.z||0)-c.tz;
+ const cy=Math.cos(c.yaw),sy=Math.sin(c.yaw),cp=Math.cos(c.pitch),sp=Math.sin(c.pitch);
+ let x1=x*cy-z*sy, z1=x*sy+z*cy;
+ let y2=y*cp-z1*sp, z2=y*sp+z1*cp;
+ const f=620,depth=c.dist+z2;
+ const s=f/Math.max(4,depth);
+ return{x:VW/2+x1*s,y:VH/2-y2*s,depth:z2,scale:s};
+}
+function unproject2(sx,sy){
+ return{x:S.cam.x+(sx-VW/2)/S.cam.scale,y:S.cam.y-(sy-VH/2)/S.cam.scale,z:S.layerZ};
+}
+/* screen -> point on the current build plane in 3D (plane z = layerZ, facing camera-ish) */
+function unproject3(sx,sy){
+ /* intersect ray with plane z=layerZ using inverse rotation */
+ const c=S.cam,f=620;
+ const nx=(sx-VW/2)/f,ny=-(sy-VH/2)/f;
+ /* camera-space ray dir (nx,ny,1) -> world via inverse pitch then yaw */
+ const cp=Math.cos(c.pitch),sp=Math.sin(c.pitch),cy=Math.cos(c.yaw),sy2=Math.sin(c.yaw);
+ let y1=ny*cp+1*sp, z1=-ny*sp+1*cp;
+ let x2=nx*cy+z1*sy2, z2=-nx*sy2+z1*cy;
+ const ox=c.tx,oy=c.ty,oz=c.tz-c.dist; /* approx eye position */
+ const t=(S.layerZ-oz)/ (z2||1e-9);
+ if(!isFinite(t)||t<0)return{x:c.tx,y:Math.max(0,c.ty),z:S.layerZ};
+ return{x:ox+x2*t,y:oy+y1*t,z:S.layerZ};
+}
+function screenToWorld(sx,sy){
+ let p=S.dim===2?unproject2(sx,sy):unproject3(sx,sy);
+ if(S.snap&&S.tool!=="pan"){
+   const g=S.gridSize;
+   p.x=Math.round(p.x/g)*g;p.y=Math.round(p.y/g)*g;
+   if(S.dim===3)p.z=S.layerZ;
+ }
+ return p;
+}
+function stressColor(r){
+ r=clamp(r,0,1.15);
+ if(r<0.45)return`rgb(${Math.round(lerp(63,255,r/0.45))},${Math.round(lerp(174,210,r/0.45))},${Math.round(lerp(90,63,r/0.45))})`;
+ if(r<0.8)return`rgb(255,${Math.round(lerp(210,140,(r-0.45)/0.35))},40)`;
+ return`rgb(255,${Math.round(lerp(140,45,clamp((r-0.8)/0.35,0,1)))},35)`;
+}
+function draw(){
+ ctx.setTransform(DPR,0,0,DPR,0,0);
+ const grad=ctx.createLinearGradient(0,0,0,VH);
+ grad.addColorStop(0,"#16202e");grad.addColorStop(0.7,"#10151d");grad.addColorStop(1,"#0b0f16");
+ ctx.fillStyle=grad;ctx.fillRect(0,0,VW,VH);
+ drawTerrain();
+ if(S.grid)drawGrid();
+ const sim=S.testing?S.sim:null;
+ const posOf=id=>{
+   if(sim)return sim.byId[id];
+   return nodeById(id);
+ };
+ /* symmetry axis */
+ if(S.symmetry&&S.dim===2){
+   const a=project({x:S.symX,y:-20,z:0}),b=project({x:S.symX,y:60,z:0});
+   ctx.strokeStyle="rgba(79,195,247,.55)";ctx.setLineDash([7,7]);ctx.lineWidth=1.5;
+   ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke();ctx.setLineDash([]);
+ }
+ /* members sorted by depth in 3D */
+ const mems=[...S.members].map(m=>{
+   const a=posOf(m.a),b=posOf(m.b);
+   return{m,a,b,pa:project(a),pb:project(b)};
+ }).sort((u,v)=>v.pa.depth-u.pa.depth);
+ for(const{ m,a,b,pa,pb}of mems){
+   const sm=sim?sim.members.find(x=>x.id===m.id):null;
+   const props=memberProps(m);
+   const wpx=clamp((props.dia*pa.scale)*1.15,2.5,16);
+   if(sm&&sm.broken){
+     if(sm.ghost>0){
+       /* faked bend ghost (simple physics bend mode) */
+       const mx=(pa.x+pb.x)/2,my=(pa.y+pb.y)/2+16*sm.ghost;
+       ctx.strokeStyle="rgba(255,120,90,.75)";ctx.lineWidth=wpx*0.8;
+       ctx.beginPath();ctx.moveTo(pa.x,pa.y);ctx.quadraticCurveTo(mx,my,pb.x,pb.y);ctx.stroke();
+     }
+     continue;
+   }
+   let col=props.color;
+   if(sim&&S.stressView)col=stressColor(sm?sm.ratio:0);
+   if(S.selMembers.has(m.id))col="#ffb340";
+   ctx.lineCap="round";
+   if(sim&&S.physics==="advanced"&&sm&&S.stressView){
+     /* three segments with per-segment stress */
+     for(let i=0;i<3;i++){
+       const t0=i/3,t1=(i+1)/3;
+       const p0=project({x:lerp(a.x,b.x,t0),y:lerp(a.y,b.y,t0),z:lerp(a.z||0,b.z||0,t0)});
+       const p1=project({x:lerp(a.x,b.x,t1),y:lerp(a.y,b.y,t1),z:lerp(a.z||0,b.z||0,t1)});
+       const bendOff=sm.bendDamage*Math.sin(Math.PI*(t0+t1)/2)*0.35;
+       ctx.strokeStyle=stressColor(sm.segStress[i]);ctx.lineWidth=wpx;
+       ctx.beginPath();ctx.moveTo(p0.x,p0.y+bendOff*pa.scale*0.14);
+       ctx.lineTo(p1.x,p1.y+sm.bendDamage*Math.sin(Math.PI*t1)*0.35*pa.scale*0.14);ctx.stroke();
+     }
+   }else{
+     ctx.strokeStyle=col;ctx.lineWidth=wpx;
+     ctx.beginPath();ctx.moveTo(pa.x,pa.y);ctx.lineTo(pb.x,pb.y);ctx.stroke();
+     if(m.mat==="deck"){
+       ctx.strokeStyle="rgba(255,255,255,.5)";ctx.lineWidth=1.6;ctx.setLineDash([8,8]);
+       ctx.beginPath();ctx.moveTo(pa.x,pa.y);ctx.lineTo(pb.x,pb.y);ctx.stroke();ctx.setLineDash([]);
+     }
+   }
+   if(sm&&sm.fatigueDamage>0.03){
+     const mx=(pa.x+pb.x)/2,my=(pa.y+pb.y)/2;
+     ctx.fillStyle=`rgba(255,80,60,${0.35+0.6*sm.fatigueDamage})`;
+     ctx.beginPath();ctx.arc(mx,my,3+4*sm.fatigueDamage,0,7);ctx.fill();
+   }
+ }
+ /* drag preview */
+ if(drag&&drag.preview){
+   ctx.strokeStyle="rgba(255,179,64,.9)";ctx.lineWidth=3;ctx.setLineDash([6,5]);
+   ctx.beginPath();
+   drag.preview.forEach((p,i)=>{const s=project(p);i?ctx.lineTo(s.x,s.y):ctx.moveTo(s.x,s.y)});
+   ctx.stroke();ctx.setLineDash([]);
+ }
+ /* nodes */
+ for(const n of S.nodes){
+   const p=posOf(n.id),s=project(p);
+   if(n.pinned){
+     ctx.fillStyle="#4fc3f7";
+     ctx.beginPath();ctx.moveTo(s.x,s.y-8);ctx.lineTo(s.x-8,s.y+7);ctx.lineTo(s.x+8,s.y+7);ctx.closePath();ctx.fill();
+     ctx.strokeStyle="#dff4ff";ctx.lineWidth=1.4;ctx.stroke();
+   }else{
+     ctx.fillStyle=S.selected.has(n.id)?"#ffb340":"#e8eef6";
+     ctx.beginPath();ctx.arc(s.x,s.y,S.selected.has(n.id)?6:4.5,0,7);ctx.fill();
+     ctx.strokeStyle="#10151d";ctx.lineWidth=1.4;ctx.stroke();
+   }
+ }
+ /* weights / vehicle */
+ const weights=sim?sim.weights:S.weights.map(w=>({...w,vehicle:false}));
+ for(const w of weights){
+   const s=project(w),r=w.r*s.scale;
+   if(w.vehicle){
+     ctx.fillStyle="#ffb340";
+     roundRect(s.x-r,s.y-r*0.72,r*2,r*1.05,5);ctx.fill();
+     ctx.fillStyle="#26344a";roundRect(s.x-r*0.45,s.y-r*1.12,r*0.95,r*0.55,4);ctx.fill();
+     ctx.fillStyle="#141a24";
+     ctx.beginPath();ctx.arc(s.x-r*0.55,s.y+r*0.36,r*0.3,0,7);ctx.arc(s.x+r*0.55,s.y+r*0.36,r*0.3,0,7);ctx.fill();
+   }else{
+     ctx.fillStyle="#8d99ae";roundRect(s.x-r,s.y-r,r*2,r*2,5);ctx.fill();
+     ctx.strokeStyle="#e8eef6";ctx.lineWidth=1.5;ctx.stroke();
+     ctx.fillStyle="#10151d";ctx.font=`bold ${Math.max(10,r*0.62)}px system-ui`;
+     ctx.textAlign="center";ctx.textBaseline="middle";
+     ctx.fillText(w.mass>=1000?(w.mass/1000)+"t":w.mass+"",s.x,s.y+1);
+   }
+ }
+ if(S.testing&&S.wind)drawWind();
+ updateHUD();
+}
+function roundRect(x,y,w,h,r){
+ ctx.beginPath();
+ ctx.moveTo(x+r,y);ctx.arcTo(x+w,y,x+w,y+h,r);ctx.arcTo(x+w,y+h,x,y+h,r);
+ ctx.arcTo(x,y+h,x,y,r);ctx.arcTo(x,y,x+w,y,r);ctx.closePath();
+}
+function drawTerrain(){
+ const x0=S.dim===2?S.cam.x-VW/S.cam.scale:S.cam.tx-60;
+ const x1=S.dim===2?S.cam.x+VW/S.cam.scale:S.cam.tx+60;
+ const zs=S.dim===3?[-14,-7,0,7,14]:[0];
+ for(const z of zs){
+   ctx.beginPath();
+   let started=false;
+   for(let x=x0;x<=x1;x+=1){
+     const p=project({x,y:terrainHeight(x),z});
+     if(!started){ctx.moveTo(p.x,p.y);started=true}else ctx.lineTo(p.x,p.y);
+   }
+   const pEnd=project({x:x1,y:terrainHeight(x1)-16,z});
+   const pStart=project({x:x0,y:terrainHeight(x0)-16,z});
+   ctx.lineTo(pEnd.x,pEnd.y);ctx.lineTo(pStart.x,pStart.y);ctx.closePath();
+   ctx.fillStyle=S.dim===3?"rgba(38,58,44,.55)":"#24382a";
+   ctx.fill();
+   ctx.strokeStyle="#4a7a55";ctx.lineWidth=2;ctx.stroke();
+ }
+ if(S.level&&S.level.kind==="bridge"){
+   const a=project({x:0,y:-13.4,z:0}),b=project({x:S.level.gap,y:-13.4,z:0});
+   ctx.fillStyle="rgba(60,140,200,.5)";
+   ctx.fillRect(Math.min(a.x,b.x),a.y,Math.abs(b.x-a.x),26);
+   /* goal flag */
+   const g=project({x:S.level.gap+4,y:0,z:0});
+   ctx.strokeStyle="#e8eef6";ctx.lineWidth=2.4;
+   ctx.beginPath();ctx.moveTo(g.x,g.y);ctx.lineTo(g.x,g.y-44);ctx.stroke();
+   ctx.fillStyle="#69d97a";ctx.beginPath();
+   ctx.moveTo(g.x,g.y-44);ctx.lineTo(g.x+26,g.y-36);ctx.lineTo(g.x,g.y-28);ctx.closePath();ctx.fill();
+ }
+ if(S.level&&S.level.kind==="tower"){
+   const a=project({x:-9,y:S.level.height,z:0}),b=project({x:9,y:S.level.height,z:0});
+   ctx.strokeStyle="rgba(105,217,122,.8)";ctx.setLineDash([8,6]);ctx.lineWidth=2;
+   ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke();ctx.setLineDash([]);
+   ctx.fillStyle="#69d97a";ctx.font="bold 13px system-ui";ctx.textAlign="left";
+   ctx.fillText("goal height "+S.level.height+" m",a.x+4,a.y-7);
+ }
+}
+function drawGrid(){
+ const g=S.gridSize;
+ ctx.strokeStyle="rgba(120,150,190,.13)";ctx.lineWidth=1;
+ if(S.dim===2){
+   const x0=Math.floor((S.cam.x-VW/S.cam.scale)/g)*g,x1=S.cam.x+VW/S.cam.scale;
+   const y0=Math.floor((S.cam.y-VH/S.cam.scale)/g)*g,y1=S.cam.y+VH/S.cam.scale;
+   ctx.beginPath();
+   for(let x=x0;x<=x1;x+=g){const a=project({x,y:y0,z:0}),b=project({x,y:y1,z:0});ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);}
+   for(let y=y0;y<=y1;y+=g){const a=project({x:x0,y,z:0}),b=project({x:x1,y,z:0});ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);}
+   ctx.stroke();
+ }else{
+   ctx.beginPath();
+   for(let x=-20;x<=20;x+=g*2){const a=project({x,y:0,z:-20}),b=project({x,y:0,z:20});ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);}
+   for(let z=-20;z<=20;z+=g*2){const a=project({x:-20,y:0,z}),b=project({x:20,y:0,z});ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);}
+   ctx.stroke();
+   /* build layer plane */
+   ctx.strokeStyle="rgba(255,179,64,.35)";
+   const c=[[-20,0],[20,0],[20,26],[-20,26]];
+   ctx.beginPath();
+   c.forEach(([x,y],i)=>{const p=project({x,y,z:S.layerZ});i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y)});
+   ctx.closePath();ctx.stroke();
+ }
+}
+let windPhase=0;
+function drawWind(){
+ windPhase+=0.03;
+ ctx.strokeStyle="rgba(180,225,255,.55)";ctx.lineWidth=2;
+ for(let i=0;i<14;i++){
+   const y=((i*67+windPhase*160)%(VH+40))-20;
+   const x=((i*173+windPhase*320*(S.wind>0?1:-1))%(VW+120))-60;
+   ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(x+34*Math.sign(S.wind||1),y);ctx.stroke();
+ }
+}
+function updateHUD(){
+ const cost=totalCost();
+ let lines=[];
+ if(S.level){
+   lines.push(`<b>${S.level.name}</b> — budget $${S.level.budget.toLocaleString()}`);
+   lines.push(`Cost <b style="color:${cost>S.level.budget?'var(--bad)':'var(--good)'}">$${cost.toLocaleString()}</b> · ${S.members.length} members`);
+   if(S.level.kind==="tower")lines.push(`Height <b>${structureHeight().toFixed(1)} / ${S.level.height} m</b>`);
+ }else{
+   lines.push(`<b>Sandbox</b> · ${S.dim}D · cost <b>$${cost.toLocaleString()}</b>`);
+   lines.push(`${S.nodes.length} nodes · ${S.members.length} members · height ${structureHeight().toFixed(1)} m`);
+ }
+ if(S.testing&&S.sim){
+   lines.push(`⏱ ${S.sim.t.toFixed(1)} s · broken: ${S.sim.brokenCount}`);
+   if(S.stressView)lines.push(`<span class="legend">stress <span class="grad"></span> safe→fail</span>`);
+ }
+ if(S.advanced)lines.push(`${S.physics} physics · ${S.failure} failure${S.fatigue?" · fatigue on":""}`);
+ const html=lines.join("<br>");
+ const hud=$("#hud");
+ if(hud._h!==html){hud.innerHTML=html;hud._h=html;}
+}
+/* ---------------- Editor ---------------- */
+let drag=null, clipboard=null, undoStack=[], redoStack=[];
+function snapshot(){
+ return JSON.stringify({nodes:S.nodes,members:S.members,weights:S.weights,nextId,dim:S.dim});
+}
+function restore(json){
+ const d=JSON.parse(json);
+ S.nodes=d.nodes;S.members=d.members;S.weights=d.weights||[];nextId=d.nextId||nextId;
+ if(d.dim)S.dim=d.dim;
+ S.selected.clear();S.selMembers.clear();
+ stopTest();
+}
+function pushUndo(){
+ undoStack.push(snapshot());
+ if(undoStack.length>80)undoStack.shift();
+ redoStack=[];
+}
+function undo(){if(!undoStack.length)return;redoStack.push(snapshot());restore(undoStack.pop());refreshUI();}
+function redo(){if(!redoStack.length)return;undoStack.push(snapshot());restore(redoStack.pop());refreshUI();}
+function pickNode(sx,sy,maxPx){
+ maxPx=maxPx||26;
+ let best=null,bd=maxPx;
+ for(const n of S.nodes){
+   const p=S.testing&&S.sim?S.sim.byId[n.id]:n;
+   const s=project(p),d=Math.hypot(s.x-sx,s.y-sy);
+   if(d<bd){bd=d;best=n;}
+ }
+ return best;
+}
+function pickMember(sx,sy){
+ let best=null,bd=16;
+ for(const m of S.members){
+   const a=project(nodeById(m.a)),b=project(nodeById(m.b));
+   const abx=b.x-a.x,aby=b.y-a.y;
+   const t=clamp(((sx-a.x)*abx+(sy-a.y)*aby)/Math.max(1,abx*abx+aby*aby),0,1);
+   const d=Math.hypot(sx-(a.x+abx*t),sy-(a.y+aby*t));
+   if(d<bd){bd=d;best=m;}
+ }
+ return best;
+}
+function mirrorNode(n){
+ if(!S.symmetry)return null;
+ const mx=2*S.symX-n.x;
+ if(Math.abs(mx-n.x)<0.01)return n;
+ let ex=S.nodes.find(o=>Math.abs(o.x-mx)<0.01&&Math.abs(o.y-n.y)<0.01&&Math.abs((o.z||0)-(n.z||0))<0.01);
+ if(!ex)ex=addNode(mx,n.y,n.z,n.pinned);
+ return ex;
+}
+function createMemberWithSymmetry(a,b){
+ const m=addMember(a.id,b.id);
+ if(S.symmetry){
+   const ma=mirrorNode(a),mb=mirrorNode(b);
+   if(ma&&mb&&ma.id!==mb.id)addMember(ma.id,mb.id,m?m.mat:S.material,
+     m?{steel:m.steel,section:m.section,dia:m.dia}:{});
+ }
+ return m;
+}
+function checkLen(a,b,mat){
+ const p=memberProps({mat:mat||S.material,steel:S.steel,section:S.section,dia:S.dia});
+ const len=dist3(a,b);
+ if(len>p.maxLen){toast(`${MATERIALS[mat||S.material].name} max length is ${p.maxLen} m (that was ${len.toFixed(1)} m)`);return false;}
+ if(len<0.15)return false;
+ return true;
+}
+function findOrCreateNode(w){
+ let ex=S.nodes.find(n=>Math.hypot(n.x-w.x,n.y-w.y,(n.z||0)-(w.z||0))<0.26);
+ if(ex)return ex;
+ return addNode(w.x,Math.max(w.y,terrainHeight(w.x)),w.z||0,false);
+}
+let toastTimer=null;
+function toast(msg,ms){
+ const el=$("#msg");el.textContent=msg;el.style.display="block";
+ clearTimeout(toastTimer);
+ toastTimer=setTimeout(()=>el.style.display="none",ms||2600);
+}
+const pointers=new Map();
+let pinchDist=0;
+cv.addEventListener("pointerdown",e=>{
+ cv.setPointerCapture(e.pointerId);
+ pointers.set(e.pointerId,{x:e.offsetX,y:e.offsetY});
+ if(pointers.size===2){
+   const p=[...pointers.values()];
+   pinchDist=Math.hypot(p[0].x-p[1].x,p[0].y-p[1].y);
+   drag={type:"pinch"};
+   return;
+ }
+ const sx=e.offsetX,sy=e.offsetY;
+ const w=screenToWorld(sx,sy);
+ if(e.button===2||S.tool==="pan"||e.spaceKey){
+   drag={type:"pan",sx,sy,cam:{...S.cam}};
+   return;
+ }
+ if(S.testing){
+   if(S.tool==="weight"){pushUndo();S.weights.push({id:nextId++,x:w.x,y:Math.max(w.y,1),z:w.z||0,mass:S.weightMass,r:0.55});
+     S.sim.weights.push({id:nextId,x:w.x,y:Math.max(w.y,1),z:w.z||0,vx:0,vy:0,vz:0,mass:S.weightMass,r:0.55,vehicle:false,grounded:false});
+     toast(`Dropped ${S.weightMass} kg weight`);return;}
+   if(S.tool==="rope"){
+     const n=pickNode(sx,sy,34);
+     if(n){drag={type:"testRope",node:n,preview:[S.sim.byId[n.id],w]};}
+     return;
+   }
+   drag={type:"pan",sx,sy,cam:{...S.cam}};
+   return;
+ }
+ pushUndo();
+ if(S.tool==="node"){
+   const n=findOrCreateNode(w);
+   if(S.symmetry)mirrorNode(n);
+   S.selected=new Set([n.id]);
+ }else if(S.tool==="member"||S.tool==="deck"){
+   const mat=S.tool==="deck"?"deck":S.material;
+   const start=pickNode(sx,sy)||findOrCreateNode(w);
+   drag={type:"member",start,mat,preview:[start,w],moved:false};
+ }else if(S.tool==="line"||S.tool==="parabola"){
+   const start=pickNode(sx,sy)||findOrCreateNode(w);
+   drag={type:S.tool,start,preview:[start,w],end:w};
+ }else if(S.tool==="select"){
+   const n=pickNode(sx,sy);
+   if(n){
+     if(e.shiftKey){S.selected.has(n.id)?S.selected.delete(n.id):S.selected.add(n.id);}
+     else if(!S.selected.has(n.id))S.selected=new Set([n.id]);
+     drag={type:"move",sx,sy,orig:[...S.selected].map(id=>{const o=nodeById(id);return{id,x:o.x,y:o.y,z:o.z}})};
+   }else{
+     const m=pickMember(sx,sy);
+     if(m){S.selMembers=new Set([m.id]);S.selected=new Set([m.a,m.b]);showMemberInfo(m);}
+     else{S.selected.clear();S.selMembers.clear();drag={type:"box",sx,sy,preview:[]};}
+   }
+ }else if(S.tool==="delete"){
+   const n=pickNode(sx,sy);
+   if(n&&!n.pinned){
+     S.members=S.members.filter(m=>m.a!==n.id&&m.b!==n.id);
+     S.nodes=S.nodes.filter(o=>o.id!==n.id);
+   }else{
+     const m=pickMember(sx,sy);
+     if(m)S.members=S.members.filter(o=>o.id!==m.id);
+   }
+ }else if(S.tool==="anchor"){
+   const n=pickNode(sx,sy,34)||findOrCreateNode(w);
+   n.pinned=!n.pinned;
+   toast(n.pinned?"Node anchored (pinned)":"Anchor removed");
+ }else if(S.tool==="weight"){
+   S.weights.push({id:nextId++,x:w.x,y:Math.max(w.y,1),z:w.z||0,mass:S.weightMass,r:0.55});
+   toast(`Weight placed: ${S.weightMass} kg — it drops when you test`);
+ }else if(S.tool==="rope"){
+   const n=pickNode(sx,sy,34);
+   if(n)drag={type:"ropeAnchor",node:n,preview:[n,w]};
+   else toast("Tap a node first, then drag to where the rope anchors");
+ }
+ refreshUI();
+});
+cv.addEventListener("pointermove",e=>{
+ if(pointers.has(e.pointerId))pointers.set(e.pointerId,{x:e.offsetX,y:e.offsetY});
+ if(!drag)return;
+ const sx=e.offsetX,sy=e.offsetY,w=screenToWorld(sx,sy);
+ if(drag.type==="pinch"&&pointers.size===2){
+   const p=[...pointers.values()];
+   const d=Math.hypot(p[0].x-p[1].x,p[0].y-p[1].y);
+   if(pinchDist>0){
+     const f=d/pinchDist;
+     if(S.dim===2)S.cam.scale=clamp(S.cam.scale*f,4,220);
+     else S.cam.dist=clamp(S.cam.dist/f,8,140);
+   }
+   pinchDist=d;return;
+ }
+ if(drag.type==="pan"){
+   const dx=sx-drag.sx,dy=sy-drag.sy;
+   if(S.dim===2){
+     S.cam.x=drag.cam.x-dx/S.cam.scale;
+     S.cam.y=drag.cam.y+dy/S.cam.scale;
+   }else if(e.shiftKey||e.button===2){
+     S.cam.tx=drag.cam.tx-dx*0.05;S.cam.ty=drag.cam.ty+dy*0.05;
+   }else{
+     S.cam.yaw=drag.cam.yaw-dx*0.008;
+     S.cam.pitch=clamp(drag.cam.pitch+dy*0.006,-0.2,1.35);
+   }
+   return;
+ }
+ if(drag.type==="member"){
+   const end=pickNode(sx,sy)||w;
+   drag.preview=[drag.start,end];drag.end=end;drag.moved=true;
+ }else if(drag.type==="line"){
+   drag.end=w;drag.preview=linePoints(drag.start,w);
+ }else if(drag.type==="parabola"){
+   drag.end=w;drag.preview=parabolaPoints(drag.start,w);
+ }else if(drag.type==="move"){
+   const dx=(sx-drag.sx)/(S.dim===2?S.cam.scale:26);
+   const dy=-(sy-drag.sy)/(S.dim===2?S.cam.scale:26);
+   for(const o of drag.orig){
+     const n=nodeById(o.id);if(!n)continue;
+     let nx=o.x+dx,ny=Math.max(terrainHeight(o.x+dx),o.y+dy);
+     if(S.snap){nx=Math.round(nx/S.gridSize)*S.gridSize;ny=Math.round(ny/S.gridSize)*S.gridSize;}
+     n.x=nx;n.y=ny;
+   }
+   syncRepeats();
+ }else if(drag.type==="box"){
+   drag.preview=[{x:0,y:0}];drag.ex=sx;drag.ey=sy;
+ }else if(drag.type==="ropeAnchor"||drag.type==="testRope"){
+   drag.preview=[drag.type==="testRope"?S.sim.byId[drag.node.id]:drag.node,w];
+   drag.end=w;
+ }
+});
+cv.addEventListener("pointerup",e=>{
+ pointers.delete(e.pointerId);
+ if(!drag)return;
+ const sx=e.offsetX,sy=e.offsetY,w=screenToWorld(sx,sy);
+ const d=drag;drag=null;
+ if(d.type==="member"){
+   const end=pickNode(sx,sy)||findOrCreateNode(w);
+   if(end.id!==d.start.id&&checkLen(d.start,end,d.mat)){
+     const oldMat=S.material;S.material=d.mat;
+     createMemberWithSymmetry(d.start,end);
+     S.material=oldMat;
+     S.selected=new Set([end.id]);
+     tutorialEvent("member");
+   }
+ }else if(d.type==="line"||d.type==="parabola"){
+   const pts=d.type==="line"?linePoints(d.start,d.end||w):parabolaPoints(d.start,d.end||w);
+   let prev=d.start;
+   for(let i=1;i<pts.length;i++){
+     const n=i===pts.length-1?(pickNode(sx,sy)||findOrCreateNode(pts[i])):findOrCreateNode(pts[i]);
+     if(checkLen(prev,n))createMemberWithSymmetry(prev,n);
+     prev=n;
+   }
+   tutorialEvent("member");
+ }else if(d.type==="box"){
+   const x0=Math.min(d.sx,sx),x1=Math.max(d.sx,sx),y0=Math.min(d.sy,sy),y1=Math.max(d.sy,sy);
+   S.selected=new Set(S.nodes.filter(n=>{const p=project(n);return p.x>=x0&&p.x<=x1&&p.y>=y0&&p.y<=y1}).map(n=>n.id));
+   if(S.selected.size)toast(`${S.selected.size} nodes selected — copy, repeat floors, or drag to move`);
+ }else if(d.type==="ropeAnchor"){
+   const anchor=addNode(w.x,Math.max(w.y,terrainHeight(w.x)),w.z||0,true);
+   const old=S.material;S.material="rope";
+   if(checkLen(d.node,anchor,"rope"))addMember(d.node.id,anchor.id,"rope");
+   S.material=old;
+ }else if(d.type==="testRope"&&S.sim){
+   const anchor={id:nextId++,x:w.x,y:Math.max(w.y,0),z:w.z||0,px:w.x,py:w.y,pz:w.z||0,
+     vx:0,vy:0,vz:0,pinned:true,mass:1e9,invMass:0};
+   S.sim.nodes.push(anchor);S.sim.byId[anchor.id]=anchor;
+   const p=memberProps({mat:"rope"});
+   S.sim.members.push({id:nextId++,a:d.node.id,b:anchor.id,mat:"rope",props:p,
+     rest:dist3(S.sim.byId[d.node.id],anchor),lambda:0,force:0,ratio:0,ratioSmooth:0,broken:false,
+     bendDamage:0,fatigueDamage:0,plastic:0,stiffMul:1,ratioSmooth:0,segStress:[0,0,0],peakRatio:0,
+     lastExtremum:0,trend:0,prevSigned:0,ghost:0});
+   toast("Rope attached");
+ }
+ refreshUI();
+});
+cv.addEventListener("contextmenu",e=>e.preventDefault());
+cv.addEventListener("wheel",e=>{
+ e.preventDefault();
+ const f=e.deltaY<0?1.12:0.89;
+ if(S.dim===2)S.cam.scale=clamp(S.cam.scale*f,4,220);
+ else S.cam.dist=clamp(S.cam.dist/f,8,140);
+},{passive:false});
+function linePoints(a,b){
+ const len=dist3(a,b),seg=Math.max(1,Math.round(len/2));
+ const pts=[];
+ for(let i=0;i<=seg;i++)pts.push({x:lerp(a.x,b.x,i/seg),y:lerp(a.y,b.y,i/seg),z:lerp(a.z||0,b.z||0,i/seg)});
+ return pts;
+}
+function parabolaPoints(a,b){
+ /* drag end sets span; vertical offset of end vs start sets sag/rise */
+ const seg=10,pts=[];
+ const sag=(b.y-a.y);
+ for(let i=0;i<=seg;i++){
+   const t=i/seg;
+   pts.push({x:lerp(a.x,b.x,t),y:a.y+sag*4*t*(1-t)+ (0)*t,z:lerp(a.z||0,b.z||0,t)});
+ }
+ pts[seg]={x:b.x,y:a.y,z:b.z||0};
+ return pts;
+}
+/* ---- copy / paste / repeat floors (linked) ---- */
+function copySelection(){
+ const ids=[...S.selected];
+ if(!ids.length){toast("Select some nodes first (Select tool, drag a box)");return;}
+ const idSet=new Set(ids);
+ clipboard={
+   nodes:ids.map(id=>{const n=nodeById(id);return{oldId:id,x:n.x,y:n.y,z:n.z,pinned:n.pinned}}),
+   members:S.members.filter(m=>idSet.has(m.a)&&idSet.has(m.b))
+     .map(m=>({a:m.a,b:m.b,mat:m.mat,steel:m.steel,section:m.section,dia:m.dia}))
+ };
+ toast(`Copied ${clipboard.nodes.length} nodes, ${clipboard.members.length} members`);
+}
+function pasteClipboard(dx,dy){
+ if(!clipboard){toast("Nothing copied yet");return;}
+ pushUndo();
+ dx=dx===undefined?3:dx;dy=dy===undefined?0:dy;
+ const map={};
+ for(const cn of clipboard.nodes){
+   const n=addNode(cn.x+dx,cn.y+dy,cn.z,false);
+   map[cn.oldId]=n.id;
+ }
+ for(const cm of clipboard.members)
+   addMember(map[cm.a],map[cm.b],cm.mat,{steel:cm.steel,section:cm.section,dia:cm.dia});
+ S.selected=new Set(Object.values(map));
+ refreshUI();
+}
+function repeatFloors(){
+ const ids=[...S.selected];
+ if(ids.length<2){toast("Select one floor first (Select tool, drag a box around it)");return;}
+ pushUndo();
+ const idSet=new Set(ids);
+ const srcMembers=S.members.filter(m=>idSet.has(m.a)&&idSet.has(m.b)&&!m.repeatOf);
+ const group="floor"+Date.now();
+ /* tag originals so edits can sync */
+ srcMembers.forEach(m=>{if(!m.floorGroup)m.floorGroup=group;});
+ ids.forEach(id=>{const n=nodeById(id);n.floorGroup=n.floorGroup||group;n.floorSrc=true;});
+ for(let f=1;f<=S.repeatCount;f++){
+   const map={};
+   for(const id of ids){
+     const o=nodeById(id);
+     const n=addNode(o.x,o.y+S.repeatH*f,o.z,false);
+     n.repeatOf=id;n.floorGroup=group;n.floorIndex=f;
+     map[id]=n.id;
+   }
+   for(const m of srcMembers){
+     const nm=addMember(map[m.a],map[m.b],m.mat,{steel:m.steel,section:m.section,dia:m.dia,repeatOf:m.id,floorGroup:group});
+     if(nm)nm.floorIndex=f;
+   }
+   /* vertical connectors between floors */
+   const below=f===1?ids:ids.map(id=>S.nodes.find(n=>n.repeatOf===id&&n.floorIndex===f-1).id);
+   ids.forEach((id,i)=>{
+     const a=nodeById(below[i]),b=nodeById(map[id]);
+     if(a&&b&&dist3(a,b)>0.1&&dist3(a,b)<=9)addMember(a.id,b.id,S.material==="rope"||S.material==="cable"?"steel":S.material);
+   });
+ }
+ toast(`Stamped ${S.repeatCount} linked floors — edit the original floor and repeats follow`);
+ refreshUI();
+}
+function syncRepeats(){
+ /* moving an original floor node moves its linked repeats by same offset */
+ for(const n of S.nodes){
+   if(n.repeatOf){
+     const src=nodeById(n.repeatOf);
+     if(src){n.x=src.x;n.z=src.z;n.y=src.y+S.repeatH*(n.floorIndex||1);}
+   }
+ }
+ for(const m of S.members){
+   if(m.repeatOf){
+     const src=S.members.find(o=>o.id===m.repeatOf);
+     if(src){m.mat=src.mat;m.steel=src.steel;m.section=src.section;m.dia=src.dia;}
+   }
+ }
+}
+function showMemberInfo(m){
+ const p=memberProps(m),len=dist3(nodeById(m.a),nodeById(m.b));
+ toast(`${MATERIALS[m.mat].name}${m.mat==="steel"?" · "+STEELS[m.steel||"carbon"].name+" · "+SECTIONS[m.section||"hollowSquare"].name:""} · ${len.toFixed(1)} m · $${Math.round(p.costPerM*len)} · pulls ${(p.tension/1000).toFixed(0)} kN / pushes ${(p.compression/1000).toFixed(0)} kN`,4200);
+}
+/* ---------------- UI ---------------- */
+const TOOLS=[
+ ["member","✏️ Member"],["deck","🛣 Road"],["node","⚪ Node"],["select","👆 Select"],
+ ["delete","🗑 Delete"],["anchor","⚓ Anchor"],["pan","✋ Pan / orbit"]
+];
+const ADV_TOOLS=[
+ ["line","📏 Line fill"],["parabola","🌉 Parabola"],["weight","🏋 Weight"],["rope","🪢 Rope"]
+];
+function buildTools(){
+ const nav=$("#tools");
+ let h=`<h4>Material</h4>`;
+ for(const[k,m]of Object.entries(MATERIALS)){
+   if(k==="deck")continue;
+   h+=`<button class="matBtn ${S.material===k&&S.tool==="member"?"on":""}" data-mat="${k}">
+     <span class="sw" style="background:${m.color}"></span>${m.name}</button>`;
+ }
+ h+=`<h4>Tools</h4>`;
+ for(const[k,label]of TOOLS)
+   h+=`<button data-tool="${k}" class="${S.tool===k?"on":""}">${label}</button>`;
+ if(S.advanced||S.unlocked.advTools){
+   h+=`<h4>More tools</h4>`;
+   for(const[k,label]of ADV_TOOLS)
+     h+=`<button data-tool="${k}" class="${S.tool===k?"on":""}">${label}</button>`;
+   h+=`<h4>Build</h4>
+     <button id="copyBtn">📋 Copy</button>
+     <button id="pasteBtn">📌 Paste</button>
+     <button id="repeatBtn">🏢 Repeat floors</button>
+     <button id="clearBtn">🧹 Clear all</button>`;
+ }
+ nav.innerHTML=h;
+ nav.querySelectorAll("[data-mat]").forEach(b=>b.onclick=()=>{
+   S.material=b.dataset.mat;S.tool="member";stopTest();refreshUI();
+ });
+ nav.querySelectorAll("[data-tool]").forEach(b=>b.onclick=()=>{
+   S.tool=b.dataset.tool;
+   if(!["weight","rope","pan"].includes(S.tool))stopTest();
+   refreshUI();
+ });
+ const cb=$("#copyBtn");if(cb)cb.onclick=copySelection;
+ const pb=$("#pasteBtn");if(pb)pb.onclick=()=>pasteClipboard();
+ const rb=$("#repeatBtn");if(rb)rb.onclick=repeatFloors;
+ const cl=$("#clearBtn");if(cl)cl.onclick=()=>{pushUndo();clearStructure();refreshUI();};
+ const hints={
+   member:"Drag from a point to place a member. Triangles are strong!",
+   deck:"Drag to lay road deck — the truck drives on this.",
+   node:"Tap to place a joint node.",
+   select:"Tap a node/member, drag a box to select many, drag nodes to move them.",
+   delete:"Tap a node or member to delete it.",
+   anchor:"Tap a node to pin it to the ground (or unpin).",
+   pan:S.dim===3?"Drag to orbit. Shift-drag pans. Scroll/pinch zooms.":"Drag to pan. Scroll/pinch zooms.",
+   line:"Drag a line — it fills with members of the current material.",
+   parabola:"Drag across: the drag height sets the arch/sag. Great for arches & cables.",
+   weight:"Tap to place a weight (adjust kg in Advanced → Test). During a test it drops live.",
+   rope:"Drag from a node to an anchor point to tie a rope. Works during a test too!"
+ };
+ $("#hint").textContent=S.testing?"Testing! Weights and ropes still work. Press ▶ Test again to go back to building.":(hints[S.tool]||"");
+}
+function advGroup(label,inner){
+ return`<div class="advGroup"><label>${label}</label><div class="advRow">${inner}</div></div>`;
+}
+function buildAdvBar(){
+ const bar=$("#advBar");
+ bar.className=S.advanced?"show":"";
+ if(!S.advanced){bar.innerHTML="";return;}
+ bar.innerHTML=
+  advGroup("Physics",`
+    <button data-phys="simple" class="${S.physics==="simple"?"on":""}">Simple</button>
+    <button data-phys="advanced" class="${S.physics==="advanced"?"on":""}">Advanced</button>
+    <button id="fatigueBtn" class="${S.fatigue?"on":""}">Metal fatigue</button>`)+
+  advGroup("Failure (metal)",`
+    <button data-fail="snap" class="${S.failure==="snap"?"on":""}">Snap</button>
+    <button data-fail="bend" class="${S.failure==="bend"?"on":""}">Bend</button>`)+
+  advGroup("Steel (West Point style)",`
+    <select id="steelSel">${Object.entries(STEELS).map(([k,v])=>`<option value="${k}" ${S.steel===k?"selected":""}>${v.name}</option>`).join("")}</select>
+    <select id="sectionSel">${Object.entries(SECTIONS).map(([k,v])=>`<option value="${k}" ${S.section===k?"selected":""}>${v.name}</option>`).join("")}</select>
+    <input type="range" id="diaRange" min="4" max="40" value="${Math.round((S.dia||0.14)*100)}">
+    <span class="val" id="diaVal">${Math.round((S.dia||0.14)*100)} cm</span>
+    <button id="applySelBtn">Apply to selected</button>`)+
+  advGroup("Editor",`
+    <button id="gridBtn" class="${S.grid?"on":""}">Grid</button>
+    <button id="snapBtn" class="${S.snap?"on":""}">Snap</button>
+    <button id="symBtn" class="${S.symmetry?"on":""}">Symmetry</button>
+    <button id="stressBtn" class="${S.stressView?"on":""}">Stress view</button>
+    ${S.dim===3?`<span class="val">layer z</span><input type="range" id="layerRange" min="-12" max="12" step="1" value="${S.layerZ}"><span class="val">${S.layerZ} m</span>`:""}`)+
+  advGroup("Repeat floors",`
+    <span class="val">count</span><input type="number" id="repCount" value="${S.repeatCount}" min="1" max="40" style="width:58px">
+    <span class="val">height m</span><input type="number" id="repH" value="${S.repeatH}" min="1" max="12" step="0.5" style="width:58px">`)+
+  advGroup("Test",`
+    <span class="val">wind</span><input type="range" id="windRange" min="-40" max="40" value="${S.wind}">
+    <span class="val" id="windVal">${S.wind}</span>
+    <button id="gustBtn" class="${S.gust?"on":""}">Gusts</button>
+    <button id="collBtn" class="${S.collision?"on":""}">Collision</button>
+    <span class="val">weight kg</span><input type="number" id="weightKg" value="${S.weightMass}" min="10" max="20000" step="50" style="width:76px">`)+
+  advGroup("Examples",`
+    <button data-ex="bridge">Truss bridge</button>
+    <button data-ex="tower">Tower</button>
+    <button data-ex="arch">Arch</button>`);
+ bar.querySelectorAll("[data-phys]").forEach(b=>b.onclick=()=>{S.physics=b.dataset.phys;refreshUI();});
+ bar.querySelectorAll("[data-fail]").forEach(b=>b.onclick=()=>{S.failure=b.dataset.fail;refreshUI();});
+ $("#fatigueBtn").onclick=()=>{S.fatigue=!S.fatigue;if(S.fatigue&&S.physics!=="advanced"){S.physics="advanced";toast("Fatigue lives in advanced physics — switched it on");}refreshUI();};
+ $("#steelSel").onchange=e=>S.steel=e.target.value;
+ $("#sectionSel").onchange=e=>S.section=e.target.value;
+ $("#diaRange").oninput=e=>{S.dia=e.target.value/100;$("#diaVal").textContent=e.target.value+" cm";};
+ $("#applySelBtn").onclick=()=>{
+   pushUndo();
+   let n=0;
+   for(const m of S.members)if(S.selected.has(m.a)&&S.selected.has(m.b)){
+     if(m.mat==="steel"||m.mat==="deck"){m.steel=S.steel;m.section=S.section;}
+     m.dia=S.dia;n++;
+   }
+   syncRepeats();
+   toast(n?`Applied to ${n} members`:"Select nodes around members first");
+ };
+ $("#gridBtn").onclick=()=>{S.grid=!S.grid;refreshUI();};
+ $("#snapBtn").onclick=()=>{S.snap=!S.snap;refreshUI();};
+ $("#symBtn").onclick=()=>{
+   S.symmetry=!S.symmetry;
+   if(S.symmetry&&S.level&&S.level.kind==="bridge")S.symX=S.level.gap/2;
+   toast(S.symmetry?"Symmetry on — building one side mirrors the other":"Symmetry off");
+   refreshUI();
+ };
+ $("#stressBtn").onclick=()=>{S.stressView=!S.stressView;refreshUI();};
+ const lr=$("#layerRange");if(lr)lr.oninput=e=>{S.layerZ=+e.target.value;refreshUI();};
+ $("#repCount").onchange=e=>S.repeatCount=clamp(+e.target.value||4,1,40);
+ $("#repH").onchange=e=>{S.repeatH=clamp(+e.target.value||3,1,12);syncRepeats();};
+ $("#windRange").oninput=e=>{S.wind=+e.target.value;$("#windVal").textContent=S.wind;};
+ $("#gustBtn").onclick=()=>{S.gust=!S.gust;refreshUI();};
+ $("#collBtn").onclick=()=>{S.collision=!S.collision;toast(S.collision?"Weights collide with structure":"Collision off — weights pass through");refreshUI();};
+ $("#weightKg").onchange=e=>S.weightMass=clamp(+e.target.value||400,10,20000);
+ bar.querySelectorAll("[data-ex]").forEach(b=>b.onclick=()=>loadExample(b.dataset.ex));
+}
+function refreshUI(){
+ buildTools();buildAdvBar();
+ $$("#modeSeg button").forEach(b=>b.classList.toggle("on",
+   (b.dataset.mode==="sandbox"&&S.mode==="sandbox")||(b.dataset.mode==="levels"&&S.mode==="levels")));
+ $$("#dimSeg button").forEach(b=>b.classList.toggle("on",+b.dataset.dim===S.dim));
+ $("#testBtn").textContent=S.testing?"⏹ Build":"▶ Test";
+ $("#testBtn").classList.toggle("on",!S.testing);
+ $("#advToggle").classList.toggle("on",S.advanced);
+}
+function clearStructure(keepAnchors){
+ S.members=[];S.weights=[];
+ S.nodes=keepAnchors?S.nodes.filter(n=>n.pinned):[];
+ S.selected.clear();S.selMembers.clear();stopTest();
+}
+function loadLevel(level){
+ S.mode="levels";S.level=level;S.dim=2;
+ S.nodes=[];S.members=[];S.weights=[];undoStack=[];redoStack=[];
+ for(const[x,y]of level.anchors)addNode(x,y,0,true);
+ if(level.kind==="bridge"){
+   S.cam.x=level.gap/2;S.cam.y=2;S.cam.scale=clamp(VW/(level.gap+16),16,40);
+   S.wind=0;S.gust=false;
+   toast(`${level.name}: build a road deck across, then ▶ Test. Budget $${level.budget.toLocaleString()}`);
+ }else{
+   S.cam.x=0;S.cam.y=level.height/2;S.cam.scale=clamp(VH/(level.height+10),14,36);
+   S.wind=level.wind;S.gust=!!level.gust;
+   if(level.fatigue){S.fatigue=true;S.physics="advanced";S.advanced=true;}
+   toast(`${level.name}: reach ${level.height} m, survive ${level.time} s of wind`);
+ }
+ S.result=null;stopTest();refreshUI();
+}
+function loadSandbox(){
+ S.mode="sandbox";S.level=null;
+ if(!S.nodes.length)loadExample("bridge",true);
+ S.cam.x=6;S.cam.y=4;S.cam.scale=32;
+ stopTest();refreshUI();
+}
+function loadExample(kind,silent){
+ pushUndo();
+ S.nodes=[];S.members=[];S.weights=[];
+ if(kind==="bridge"){
+   const span=16,n=8;
+   const bot=[],top=[];
+   for(let i=0;i<=n;i++){bot.push(addNode(i*span/n,4,0,i===0||i===n));}
+   for(let i=0;i<=n;i++){top.push(addNode(i*span/n,7.2,0,false));}
+   for(let i=0;i<n;i++){
+     addMember(bot[i].id,bot[i+1].id,"deck");
+     addMember(top[i].id,top[i+1].id,"wood");
+     addMember(bot[i].id,top[i].id,"wood");
+     addMember(bot[i].id,top[i+1].id,"wood");
+     addMember(top[i].id,bot[i+1].id,"wood");
+   }
+   addMember(bot[n].id,top[n].id,"wood");
+   S.cam.x=8;S.cam.y=5.2;S.cam.scale=34;
+ }else if(kind==="tower"){
+   const floors=6,w=3,h=3,L=[],R=[];
+   for(let i=0;i<=floors;i++){
+     L.push(addNode(-w,i*h,0,i===0));R.push(addNode(w,i*h,0,i===0));
+   }
+   for(let i=0;i<floors;i++){
+     addMember(L[i].id,L[i+1].id,"steel");addMember(R[i].id,R[i+1].id,"steel");
+     addMember(L[i].id,R[i].id,"steel");
+     addMember(L[i].id,R[i+1].id,"steel");addMember(R[i].id,L[i+1].id,"steel");
+   }
+   addMember(L[floors].id,R[floors].id,"steel");
+   S.cam.x=0;S.cam.y=8;S.cam.scale=30;
+ }else if(kind==="arch"){
+   const span=18,seg=10,pts=[];
+   for(let i=0;i<=seg;i++){
+     const t=i/seg;
+     pts.push(addNode(t*span,Math.sin(t*Math.PI)*5,0,i===0||i===seg));
+   }
+   const deck=[];
+   for(let i=0;i<=seg;i++)deck.push(addNode(i*span/seg,5.4,0,false));
+   for(let i=0;i<seg;i++){
+     addMember(pts[i].id,pts[i+1].id,"concrete");
+     addMember(deck[i].id,deck[i+1].id,"deck");
+     addMember(pts[i].id,deck[i].id,"steel");
+   }
+   addMember(pts[seg].id,deck[seg].id,"steel");
+   S.cam.x=9;S.cam.y=3;S.cam.scale=32;
+ }
+ if(!silent)toast("Example loaded — press ▶ Test, then break it and make it yours");
+ stopTest();refreshUI();
+}
+/* ---- test run / win-lose ---- */
+function startTest(){
+ S.sim=makeSim();S.testing=true;S.result=null;
+ if(S.level&&S.level.kind==="tower"){
+   if(structureHeight()<S.level.height-0.01)
+     toast(`Only ${structureHeight().toFixed(1)} m — goal is ${S.level.height} m. Testing anyway!`);
+ }
+ tutorialEvent("test");
+ refreshUI();
+}
+function stopTest(){
+ S.testing=false;S.sim=null;
+ const b=$("#testBtn");if(b){b.textContent="▶ Test";}
+}
+function checkResult(){
+ if(!S.testing||!S.sim||S.result)return;
+ const sim=S.sim;
+ if(S.level&&S.level.kind==="bridge"){
+   if(sim.vehicleDone){
+     const cost=totalCost(),budget=S.level.budget;
+     const stars=cost<=budget*0.65?3:cost<=budget?2:1;
+     S.result="win";
+     saveProgress(S.level.id,stars,cost);
+     toast(`🎉 The truck made it! Cost $${cost.toLocaleString()} of $${budget.toLocaleString()} — ${"★".repeat(stars)}${"☆".repeat(3-stars)}`,6000);
+     S.unlocked.advTools=true;
+   }else if(sim.failed){
+     S.result="lose";
+     toast("💥 The truck went down. Red members failed first — reinforce those, or triangulate.",6000);
+   }
+ }else if(S.level&&S.level.kind==="tower"){
+   const topY=Math.max(0,...sim.nodes.map(n=>n.y));
+   if(sim.t>=S.level.time){
+     if(topY>=S.level.height*0.82&&sim.brokenCount<=Math.max(2,S.members.length*0.15)){
+       const cost=totalCost();
+       const stars=cost<=S.level.budget*0.7?3:cost<=S.level.budget?2:1;
+       S.result="win";saveProgress(S.level.id,stars,cost);
+       toast(`🎉 Tower survived ${S.level.time} s of wind at ${topY.toFixed(1)} m! ${"★".repeat(stars)}${"☆".repeat(3-stars)}`,6000);
+       S.unlocked.advTools=true;
+     }else{
+       S.result="lose";
+       toast(`🌬 Tower didn't hold (${topY.toFixed(1)} m standing, ${sim.brokenCount} broken). Wider base + X-bracing helps.`,6000);
+     }
+   }
+ }
+}
+/* ---- persistence: localStorage slots + progress + import/export ---- */
+const LS={slots:"trussworks.slots.v1",progress:"trussworks.progress.v1",auto:"trussworks.auto.v1",seen:"trussworks.seen.v1"};
+function lsGet(k,def){try{const v=localStorage.getItem(k);return v?JSON.parse(v):def}catch(e){return def}}
+function lsSet(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){toast("Browser storage is full/blocked — export to a file instead")}}
+function serializeStructure(name){
+ return{app:"TrussWorks",version:1,name:name||"structure",dim:S.dim,
+   nodes:S.nodes,members:S.members,weights:S.weights,
+   settings:{physics:S.physics,failure:S.failure,fatigue:S.fatigue,wind:S.wind,gust:S.gust}};
+}
+function loadStructure(d){
+ if(!d||d.app!=="TrussWorks"||!Array.isArray(d.nodes))throw new Error("not a TrussWorks structure");
+ pushUndo();
+ S.nodes=d.nodes;S.members=d.members||[];S.weights=d.weights||[];
+ S.dim=d.dim||2;S.level=null;S.mode="sandbox";
+ nextId=1+Math.max(0,...S.nodes.map(n=>n.id),...S.members.map(m=>m.id));
+ if(d.settings){S.physics=d.settings.physics||"simple";S.failure=d.settings.failure||"snap";
+   S.fatigue=!!d.settings.fatigue;S.wind=d.settings.wind||0;S.gust=!!d.settings.gust;}
+ stopTest();refreshUI();
+}
+function saveProgress(id,stars,cost){
+ const p=lsGet(LS.progress,{});
+ if(!p[id]||stars>p[id].stars)p[id]={stars,cost};
+ lsSet(LS.progress,p);
+}
+function buildSlots(){
+ const slots=lsGet(LS.slots,{});
+ const el=$("#slotList");el.innerHTML="";
+ for(let i=1;i<=8;i++){
+   const s=slots[i];
+   const row=document.createElement("div");row.className="slotRow";
+   row.innerHTML=`<span class="nm"><b>Slot ${i}</b> ${s?`— ${s.name||"structure"} (${s.members.length} members, ${s.savedAt||""})`:"— empty"}</span>`;
+   const save=document.createElement("button");save.textContent="Save here";
+   save.onclick=()=>{
+     const all=lsGet(LS.slots,{});
+     const d=serializeStructure(prompt("Name this structure:","My structure")||"My structure");
+     d.savedAt=new Date().toLocaleDateString();
+     all[i]=d;lsSet(LS.slots,all);buildSlots();toast(`Saved to slot ${i} (export it too — browser storage can be erased)`);
+   };
+   const load=document.createElement("button");load.textContent="Load";load.disabled=!s;
+   load.onclick=()=>{try{loadStructure(s);closeModal("saveModal");toast("Loaded slot "+i)}catch(e){toast("Could not load: "+e.message)}};
+   row.append(save,load);el.append(row);
+ }
+}
+function exportCode(){
+ const json=JSON.stringify(serializeStructure());
+ return "TW1:"+btoa(unescape(encodeURIComponent(json)));
+}
+function importCode(code){
+ code=(code||"").trim();
+ if(code.startsWith("TW1:"))code=decodeURIComponent(escape(atob(code.slice(4))));
+ loadStructure(JSON.parse(code));
+}
+/* ---------------- Modals, tutorial, dev log ---------------- */
+function openModal(id){$("#"+id).classList.add("show")}
+function closeModal(id){$("#"+id).classList.remove("show")}
+$$(".modal").forEach(m=>m.addEventListener("click",e=>{if(e.target===m)m.classList.remove("show")}));
+const DEVLOG=`v1.0 — first full build (2026-12-22)
+Built all at once from Cayden's spec, as requested. He and his friends
+batch-test bugs; fixes come in rounds.
+
+ADDED
+• 2D and 3D building (3D: orbit camera, build-layer plane, z slider)
+• Sandbox + 6 levels (3 bridges with a driving truck, 3 wind towers)
+• Node/member editor: drag members, road deck, nodes, select/move/box-select,
+  delete, anchor/pin, pan/orbit, pinch + scroll zoom, mobile touch targets
+• Real XPBD physics. Simple physics (default, genuinely simulated) vs
+  Advanced physics TOGGLE (not a slider): more substeps, per-segment
+  stress, buckling from section inertia, bending metal keeps pushing weaker
+• Bend vs snap failure toggle — metal only; wood/concrete snap
+• Metal fatigue toggle (advanced): stress cycles accumulate damage;
+  fatigued members glow red at the midpoint and lose strength
+• Materials with separate tension/compression strength: wood, steel,
+  concrete (strong push, weak pull), rope (ZERO compression — it folds),
+  steel cable (strong pull only), road deck
+• Max member lengths: rope/cable longest (30 m), rigid members shorter
+• Advanced West Point-style steel: carbon / high-strength low-alloy /
+  quenched & tempered; solid/hollow square & round sections; diameter
+  slider; apply to selected members; cost shown everywhere, level budgets
+• Poly Bridge editor tools: symmetry, copy/paste, snapping toggle, grid,
+  line fill, parabola (arch/sag) fill
+• Linked repeat-floors for skyscrapers: stamp floors up; editing the
+  original floor's nodes/materials updates the repeats
+• Test tools: stress view (green→yellow→red), drop adjustable weights
+  (live during a test), tie a rope from any node to an anchor (live too),
+  collision on/off for weights, wind slider + steady/gust toggle
+• Progressive UI: simple tools first, tutorial, ⚙ Advanced side toggle
+  reveals an organized top bar (Physics / Failure / Steel / Editor /
+  Repeat / Test / Examples) instead of a Photoshop wall of settings
+• Saves: 8 localStorage slots + level progress + autosave. Export/import
+  structures as .json files or copy-paste codes (storage is erasable!)
+• This dev log + help + replayable tutorial
+
+DEFERRED ON PURPOSE (per spec — many settings, add when core is solid)
+• Springs and hydraulics
+• Sinking soil / designable foundations (bonus levels + sandbox toggle later)
+
+KNOWN LIMITS / PLEASE BUG-TEST
+• Menu navigation ease is for Cayden + friends to judge — the builder
+  already knows where everything is, so that judgement can't be faked here.
+• 3D editing uses a build-layer plane; placing nodes off-plane is clunky.
+• Vehicle is a single rolling mass, not a full two-axle truck.
+• Fatigue uses a simplified cycle counter, not full rainflow counting.`;
+const HELP=`<h3>The loop</h3>
+<p>Pick a material, drag to place members between joints, triangulate everything, then press <b>▶ Test</b>. Members turn green → yellow → red as stress rises. Red means about to fail.</p>
+<h3>Materials</h3>
+<ul>
+<li><b>Wood</b> — cheap, decent both ways. <b>Steel</b> — strong, bends instead of snapping if bend mode is on.</li>
+<li><b>Concrete</b> — huge compression strength, terrible in tension. Arches love it.</li>
+<li><b>Rope</b> — pulls only, ZERO compression: push it and it folds. <b>Steel cable</b> — same idea, much stronger.</li>
+<li><b>Road deck</b> — the truck drives on this.</li>
+</ul>
+<h3>Advanced (⚙ top right)</h3>
+<p>Simple vs advanced physics toggle, bend/snap, metal fatigue, West Point-style steel types + cross-sections + diameter, symmetry, grid/snap, repeat floors, wind, weights, collision. Simple mode stays clean until you ask for more.</p>
+<h3>Saving</h3>
+<p>💾 Saves: 8 slots in this browser plus export/import files and codes. Browser storage can be erased — export anything you love.</p>
+<h3>Keys</h3>
+<p>Ctrl+Z undo · Ctrl+Y redo · Ctrl+C/V copy/paste selection · Space+drag pan · scroll zoom · right-drag orbit in 3D.</p>`;
+const TUTORIAL=[
+ ["Welcome to TrussWorks 🏗","You build bridges and skyscrapers out of nodes and members, then test them until they break — or don't. Triangles are strong. Rectangles fold. That's basically engineering."],
+ ["Build","Pick a material on the left, then drag on the canvas to place a member. Drag from an existing joint to connect to it. The 🛣 Road tool lays deck the truck can drive on."],
+ ["Test","Press ▶ Test. Green is safe, yellow is working hard, red is about to fail. Watch WHERE it breaks — that's the lesson."],
+ ["Grow into it","⚙ Advanced (top right) reveals the deep stuff: steel types and cross-sections like West Point Bridge Designer, bend-vs-snap, metal fatigue, symmetry, repeat floors for skyscrapers, wind and weights. It stays hidden until you want it, so the first screen is never overwhelming."],
+ ["Don't lose your work","💾 Saves has 8 slots plus export/import. Browser storage can be erased, so export your best structures as files or codes."]
+];
+function showTutorial(step){
+ S.tutorialStep=step;
+ if(step<0||step>=TUTORIAL.length){closeModal("tutorialModal");lsSet(LS.seen,true);return;}
+ $("#tutTitle").textContent=TUTORIAL[step][0];
+ $("#tutBody").textContent=TUTORIAL[step][1];
+ $("#tutNext").textContent=step===TUTORIAL.length-1?"Start building →":"Next →";
+ openModal("tutorialModal");
+}
+function tutorialEvent(kind){
+ if(kind==="test")S.unlocked.advTools=true;
+}
+/* ---------------- wiring ---------------- */
+$$("#modeSeg button").forEach(b=>b.onclick=()=>{
+ if(b.dataset.mode==="levels"){buildLevels();openModal("levelsModal");}
+ else loadSandbox();
+});
+$$("#dimSeg button").forEach(b=>b.onclick=()=>{
+ S.dim=+b.dataset.dim;
+ if(S.dim===3){S.cam.tx=S.cam.x;S.cam.ty=S.cam.y;S.cam.dist=36;}
+ toast(S.dim===3?"3D: drag with Pan tool to orbit; build on the orange layer plane (z slider in Advanced)":"2D mode");
+ refreshUI();
+});
+$("#testBtn").onclick=()=>{S.testing?stopTest():startTest();refreshUI();};
+$("#resetBtn").onclick=()=>{if(S.testing)startTest();refreshUI();};
+$("#toolsToggle").onclick=()=>$("#tools").classList.toggle("hidden");
+$("#undoBtn").onclick=undo;$("#redoBtn").onclick=redo;
+$("#advToggle").onclick=()=>{
+ S.advanced=!S.advanced;S.unlocked.advTools=true;refreshUI();
+ if(S.advanced)toast("Advanced settings — organized up top, grouped by job");
+};
+$("#saveBtn").onclick=()=>{buildSlots();openModal("saveModal");};
+$("#helpBtn").onclick=()=>{$("#helpBody").innerHTML=HELP;openModal("helpModal");};
+$("#devlogBtn").onclick=()=>{$("#devlogBody").textContent=DEVLOG;closeModal("helpModal");openModal("devlogModal");};
+$("#tutorialBtn").onclick=()=>{closeModal("helpModal");showTutorial(0);};
+$("#tutNext").onclick=()=>showTutorial(S.tutorialStep+1);
+$("#tutSkip").onclick=()=>showTutorial(-1);
+$("#exportFileBtn").onclick=()=>{
+ const blob=new Blob([JSON.stringify(serializeStructure(),null,2)],{type:"application/json"});
+ const a=document.createElement("a");
+ a.href=URL.createObjectURL(blob);a.download="trussworks-structure.json";a.click();
+ URL.revokeObjectURL(a.href);
+};
+$("#exportCodeBtn").onclick=async()=>{
+ const code=exportCode();
+ try{await navigator.clipboard.writeText(code);toast("Structure code copied — paste it anywhere to share/restore");}
+ catch(e){$("#importCode").value=code;toast("Copy blocked by browser — code is in the paste box below");}
+};
+$("#importFileBtn").onclick=()=>$("#importFile").click();
+$("#importFile").onchange=e=>{
+ const f=e.target.files[0];if(!f)return;
+ f.text().then(t=>{try{loadStructure(JSON.parse(t));closeModal("saveModal");toast("Structure imported")}catch(err){toast("Import failed: "+err.message)}});
+};
+$("#importCodeBtn").onclick=()=>{
+ try{importCode($("#importCode").value);closeModal("saveModal");toast("Structure imported from code");}
+ catch(e){toast("Import failed: "+e.message)}
+};
+function buildLevels(){
+ const progress=lsGet(LS.progress,{});
+ const grid=$("#levelGrid");grid.innerHTML="";
+ for(const lv of LEVELS){
+   const p=progress[lv.id];
+   const b=document.createElement("button");b.className="levelCard";
+   b.innerHTML=`<div class="t">${lv.kind==="bridge"?"🌉":"🏢"} ${lv.name}</div>
+     <div class="stars">${p?"★".repeat(p.stars)+"☆".repeat(3-p.stars):"☆☆☆"}</div>
+     <div class="d">${lv.desc}<br>Budget $${lv.budget.toLocaleString()}${p?` · best $${p.cost.toLocaleString()}`:""}</div>`;
+   b.onclick=()=>{closeModal("levelsModal");loadLevel(lv);};
+   grid.append(b);
+ }
+}
+window.addEventListener("keydown",e=>{
+ if(e.key===" "){cv.spaceKey=true;}
+ if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="z"){e.preventDefault();undo();}
+ if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="y"){e.preventDefault();redo();}
+ if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="c")copySelection();
+ if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="v")pasteClipboard();
+ if(e.key==="Delete"||e.key==="Backspace"){
+   if(S.selected.size&&document.activeElement.tagName!=="INPUT"&&document.activeElement.tagName!=="TEXTAREA"){
+     pushUndo();
+     const ids=new Set([...S.selected].filter(id=>!nodeById(id).pinned));
+     S.members=S.members.filter(m=>!ids.has(m.a)&&!ids.has(m.b));
+     S.nodes=S.nodes.filter(n=>!ids.has(n.id));
+     S.selected.clear();refreshUI();
+   }
+ }
+});
+window.addEventListener("keyup",e=>{if(e.key===" ")cv.spaceKey=false;});
+/* autosave (structure only, sandbox) */
+setInterval(()=>{
+ if(!S.testing&&S.members.length)lsSet(LS.auto,serializeStructure("autosave"));
+},8000);
+/* ---------------- main loop ---------------- */
+let lastT=performance.now(),acc=0;
+function frame(now){
+ requestAnimationFrame(frame);
+ let dt=Math.min(0.05,(now-lastT)/1000);lastT=now;
+ if(S.testing&&S.sim){
+   acc+=dt;
+   const step=1/60;let n=0;
+   while(acc>=step&&n<3){simStep(S.sim,step);acc-=step;n++;}
+   if(n===3)acc=0;
+   checkResult();
+ }
+ draw();
+}
+/* ---------------- init ---------------- */
+resize();
+if(window.innerWidth<760)$("#tools").classList.add("hidden");
+const auto=lsGet(LS.auto,null);
+if(auto&&auto.members&&auto.members.length){
+ try{loadStructure(auto);toast("Restored your autosaved structure (💾 Saves to export it)");}
+ catch(e){loadExample("bridge",true);}
+}else loadExample("bridge",true);
+refreshUI();
+requestAnimationFrame(frame);
+setTimeout(()=>{if(!lsGet(LS.seen,false))showTutorial(0);},500);
+/* shareable / screenshot states: ?example=tower&adv=1&test=1&dim=3&level=b1 */
+try{
+ const q=new URLSearchParams(location.search);
+ if(q.get("example"))loadExample(q.get("example"),true);
+ if(q.get("level")){const lv=LEVELS.find(l=>l.id===q.get("level"));if(lv)loadLevel(lv);}
+ if(q.get("dim")==="3"){S.dim=3;S.cam.tx=S.cam.x;S.cam.ty=S.cam.y;}
+ if(q.get("adv")){S.advanced=true;S.unlocked.advTools=true;}
+ if(q.get("physics"))S.physics=q.get("physics");
+ if(q.get("wind"))S.wind=+q.get("wind");
+ if(q.get("seen")){lsSet(LS.seen,true);closeModal("tutorialModal");}
+ refreshUI();
+ if(q.get("test"))startTest();
+}catch(e){}
+/* exposed for headless tests */
+globalThis.TrussWorks={S,MATERIALS,STEELS,SECTIONS,LEVELS,memberProps,bucklingFactor,
+ makeSim,simStep,addNode,addMember,totalCost,serializeStructure,loadStructure,
+ exportCode,importCode,repeatFloors,syncRepeats,loadExample,loadLevel,DEVLOG,
+ linePoints,parabolaPoints,createMemberWithSymmetry,copySelection,pasteClipboard,checkLen};
+</script>
+</body>
+</html>

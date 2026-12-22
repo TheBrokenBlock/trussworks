@@ -1,0 +1,81 @@
+# Spec checklist — Cayden's spec vs v1.0 build
+
+Audited item by item against `~/memory/topics/trussing-game.md`,
+the goal `GOAL.md` design notes, and Cayden's 2026-12-22 start message.
+
+## Core
+
+- [x] Node/member editor (place node, drag member to create)
+- [x] Build → test → test the limits core loop
+- [x] 2D mode
+- [x] 3D mode (orbit camera, build-layer plane, z slider)
+- [x] Sandbox mode (build anything, see how tall/strong)
+- [x] Poly Bridge-like levels — 6 (3 bridge/truck, 3 tower/wind), budgets, stars
+- [x] Skyscraper building (repeat floors, wind, bend mode)
+- [x] Decent mobile usability (touch, pinch zoom, big targets, collapsible tools)
+- [x] Static single file, no backend, no accounts
+
+## Physics
+
+- [x] Simple vs advanced physics **toggle, not a slider**
+- [x] Simple is default and genuinely good (full XPBD simulation)
+- [x] Simple bend = faked visual bend on broken member
+- [x] Advanced: more iterations/substeps
+- [x] Advanced: stress tracked along parts of a member (3 segments, drawn)
+- [x] Advanced: bending compressed metal keeps pushing, weaker and weaker
+- [x] Metal fatigue separate toggle in advanced settings
+- [x] Bend vs snap failure toggle
+- [x] Bend applies to metal only; concrete/wood snap
+- [x] Buckling: long thin compression members weaker (section inertia in advanced)
+
+## Materials
+
+- [x] Simple presets: wood (own size), steel, concrete, rope, cable, road deck
+- [x] Advanced West Point-style: carbon / HSLA / quenched & tempered steel
+- [x] Cross-sections: solid square, hollow square, solid round, hollow round
+- [x] Diameter setting, apply to selected members
+- [x] Separate compressive vs tensile strength per material
+- [x] Rope zero compressive strength (folds), good tensile
+- [x] Steel cable strong tension only
+- [x] Max lengths: rope/cable longest (30 m), rigid shorter
+- [x] Cost displayed (West Point-style), level budgets, star ratings
+- [ ] Springs — **deferred per spec**
+- [ ] Hydraulics — **deferred per spec**
+
+## Editor tools
+
+- [x] Symmetry mode (mirror building)
+- [x] Copy / paste (box select, Ctrl+C/V)
+- [x] Snapping toggle
+- [x] Grid toggle
+- [x] Line fill tool
+- [x] Parabola fill tool (arch/sag)
+- [x] Linked repeat-floors (edit original → repeats update)
+- [x] Undo / redo
+- [x] Anchor/pin tool, delete tool, select/move
+
+## Test tools (People Playground feel)
+
+- [x] Stress view inside members + legend
+- [x] Attach rope to any part (build mode and live during test)
+- [x] Adjustable weights, place on top, drop live during test
+- [x] Collision toggle (weights pass through when off)
+- [x] Wind testing, steady vs gust toggle, direction/strength slider
+- [ ] Sinking soil / foundations — **deferred per spec** (bonus levels later)
+
+## UI / onboarding
+
+- [x] Progressive introduction (simple UI + tutorial first)
+- [x] Advanced toggle on the side revealing organized top bar
+- [x] Settings grouped by job, not a Photoshop wall
+- [x] In-game dev log listing everything added
+- [ ] Navigation ease judged by Cayden/friends (builder can't judge fairly)
+
+## Saves / hosting (start-message additions)
+
+- [x] Save slots (8) in localStorage + level progress + autosave
+- [x] Export structure as .json file
+- [x] Export/import copy-paste code
+- [x] Import .json file
+- [x] No accounts; storage volatility explained in-game
+- [x] Hosted static (see README for URLs + jsDelivr content-type evidence)
