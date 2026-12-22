@@ -13,3 +13,16 @@ break — or don't.
 Open `index.html` in any browser, or play the hosted version.
 See `DEVLOG.md` for what was added and `SPEC-CHECKLIST.md` for the spec audit.
 Tests: `node tests/run-tests.js`
+
+## Hosting
+
+- Play: https://thebrokenblock.github.io/trussworks/ (GitHub Pages, verified
+  200 + `text/html`, content hash matches this repo)
+- Mirror: https://raw.githack.com/TheBrokenBlock/trussworks/main/index.html
+  (verified 200 + `text/html`)
+- jsDelivr: https://cdn.jsdelivr.net/gh/TheBrokenBlock/trussworks@main/index.html
+  serves the file (200) but as `text/plain` with `nosniff`, so browsers show
+  the source instead of running the game. jsDelivr does this for HTML on
+  purpose; it cannot host a runnable page directly. If jsDelivr is the only
+  unblocked domain somewhere, download the single `index.html` and open it
+  locally — it needs no network at all.
