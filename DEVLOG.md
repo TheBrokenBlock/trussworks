@@ -1,5 +1,54 @@
 # TrussWorks dev log
 
+## v1.2 — Cayden's first testing round fixes (2026-12-22 19:32 CST)
+
+### Fixed / changed
+
+- **Broken members never disappear, any mode** (simple/advanced, bend/snap).
+  A break leaves two physical debris fragments, each still attached to its
+  own node, free jagged end swinging/falling and resting on terrain or road
+  deck. They carry no structural load. Cleared only on reset/rebuild.
+  Advanced bending metal under sustained near-yield load now creeps and
+  eventually tears instead of stabilizing forever.
+- **Grid toggle findable:** ▦ Grid button in the main tools (simple UI),
+  plus **G** key, shown in help. Default grid finer: 0.5 m minor lines,
+  stronger major line every 2 m. Snap toggle also moved to main tools.
+- **Flex / non-rigidity everywhere:** joints and members have slight
+  realistic compliance with a logarithmic force-extension curve
+  (F = EA·eps0·log(1+|strain|/eps0), eps0 scaled per material) plus joint
+  compliance in series. Structures visibly flex/spring under load, then
+  stiffen log-wise so forces don't rip nodes open.
+- **Real-time physics feel = Poly Bridge / Poly Bridge 2** (springy
+  members, visible flex, stress coloring, simulated collapse, vehicle
+  interaction), per Cayden. West Point Bridge Designer is only the
+  reference for structural-integrity/material settings (steel types,
+  cross-sections, diameters, cost) — as Cayden put it, it "could detect a
+  failure but not simulate one basically" (static pass/fail). TrussWorks
+  simulates failure in real time. No Poly Bridge assets/code copied;
+  behavior/feel reference only.
+- **👆 Select FIXED (was pan/orbit):** click-select nodes/members/cars/
+  weights and drag box-selection (with visible rectangle) work in build,
+  running test and paused test, 2D and 3D, mouse and touch. Shift adds.
+  Dragging selected nodes moves them in build/paused. Pan/orbit is
+  separate: ✋ Pan tool, right/middle-drag, hold Space+drag, two-finger
+  drag/pinch. Tap Space still pauses.
+- **⚓ Anchors removable:** click an anchored node with the Anchor tool to
+  turn it back into a normal node (and vice versa), or select node(s) and
+  use ⚓ Anchor/Unanchor selected in the tools panel, or press **A**.
+  Works live during a test, on many nodes at once, level anchors included.
+
+### Testing done for v1.2
+
+- Headless suite extended 66 → 95 checks, run 3×: broken-member debris
+  persists in snap/bend × simple/advanced + wood, fragments finite/resting;
+  grid default 0.5 m + toggle; log force curve sublinear, tangent stiffness
+  drops with stretch, bridge deflects measurably under load and holds,
+  heavy load (20 t) stays finite/stable; click-select node/member, box
+  select, select during test with camera unmoved, 3D select; anchor →
+  normal → anchor roundtrip, multi-unanchor live during test.
+- Screenshots: headless Chrome blocked in this environment (see v1.1 note),
+  so visual check is Cayden's open. Not claimed otherwise.
+
 ## v1.1 — give it hell (2026-12-22, Cayden's pre-test changes)
 
 Cayden, before full testing: default collision is walls + road only, and

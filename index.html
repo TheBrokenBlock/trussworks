@@ -234,6 +234,36 @@ function bucklingFactor(m,len,props,advanced){
  return clamp(1.15-slenderness/160,0.45,1);
 }
 
+/* ---- flex / non-rigidity (Cayden 2026-12-22) ----
+   Nodes/joints and members are NOT perfectly rigid. Force-extension is
+   logarithmic: F = EA*eps0*sign*log(1+|strain|/eps0), so a member gives
+   visibly at first, then stiffens log-wise under load instead of ripping
+   open. eps0 scales with each material's yield strain (cap/EA), so steel,
+   wood, rope etc. all flex a similar fraction before failure. A joint
+   compliance in series adds the slight joint give. */
+function flexParams(m,forceSign){
+ const cap=Math.max(1,forceSign>=0?m.props.tension:m.props.compression);
+ const ea=Math.max(1,m.props.ea*m.stiffMul);
+ const eps0=Math.max(1e-5,1.2*cap/ea);
+ return{cap,ea,eps0};
+}
+function memberForce(m,len){
+ const rest=m.rest+m.plastic;
+ const strain=(len-rest)/Math.max(0.1,m.rest);
+ if(m.props.tensionOnly&&strain<=0)return 0;
+ const{ea,eps0}=flexParams(m,strain>=0?1:-1);
+ return Math.sign(strain)*ea*eps0*Math.log1p(Math.abs(strain)/eps0);
+}
+function memberTangentEA(m,len,advanced){
+ const rest=m.rest+m.plastic;
+ const strain=(len-rest)/Math.max(0.1,m.rest);
+ const{cap,ea,eps0}=flexParams(m,strain>=0?1:-1);
+ const tangent=ea/(1+Math.abs(strain)/eps0); /* log stiffening */
+ /* joint compliance in series: joints give ~0.15% at capacity load */
+ const jointEA=cap/(advanced?0.0006:0.0008);
+ return 1/(1/Math.max(1,tangent)+1/jointEA);
+}
+
 /* ---------------- Levels ---------------- */
 const LEVELS=[
  {id:"b1",kind:"bridge",name:"First Crossing",desc:"A short 12 m gap. Wood and triangles are your friends.",gap:12,budget:2600,vehicle:650,anchors:[[-2,0],[0,0],[12,0],[14,0]]},
@@ -251,7 +281,7 @@ const S={
  nodes:[], members:[], weights:[], ropes:[],
  tool:"member", material:"wood",
  advanced:false, physics:"simple", fatigue:false, failure:"snap",
- stressView:true, grid:true, snap:true, gridSize:1, symmetry:false, symX:0,
+ stressView:true, grid:true, snap:true, gridSize:0.5, symmetry:false, symX:0,
  wind:0, gust:false, collision:false, weightMass:400, carMass:900,
  paused:false, timeScale:1, selObject:null,
  steel:"carbon", section:"hollowSquare", dia:null,
@@ -295,6 +325,11 @@ function terrainHeight(x){
  return 0;
 }
 /* ---------------- Physics (XPBD) ----------------
+   Real-time feel modeled on Poly Bridge / Poly Bridge 2 (springy members,
+   visible flex, stress coloring, simulated collapse) per Cayden 2026-12-22.
+   West Point Bridge Designer is ONLY the reference for material/structural
+   settings (steel types, sections, diameter, cost): it could detect a
+   failure statically but not simulate one in real time. We simulate it.
    Real constraint simulation. Members carry axial force; failure when
    force exceeds tension/compression capacity (with buckling + fatigue).
    Bend mode (metal only): yielding member keeps pushing with decaying
@@ -320,7 +355,7 @@ function makeSim(){
    weights.push({id:-99,x:-7,y:1.0,z:0,vx:0,vy:0,vz:0,mass:S.level.vehicle,r:0.85,kind:"car",vehicle:true,grounded:false});
  }
  const ropes=(S.ropes||[]).map(r=>({id:r.id,objId:r.objId,nodeId:r.nodeId,rest:r.rest}));
- return{nodes,byId,members,weights,ropes,grab:null,t:0,failed:false,vehicleDone:false,brokenCount:0};
+ return{nodes,byId,members,weights,ropes,debris:[],grab:null,t:0,failed:false,vehicleDone:false,brokenCount:0};
 }
 /* ---- live test abuse: grab spring, ropes to objects, spawning ---- */
 function spawnObject(kind,x,y,z,mass){
@@ -421,7 +456,7 @@ function simStep(sim,dt,opts){
      n.vx+=windF*exposure*h*0.085;
      if(S.dim===3)n.vz+=windF*0.04*Math.sin(sim.t*0.6)*h;
    }
-   const damp=Math.exp(-(advanced?0.35:0.8)*h);
+   const damp=Math.exp(-(advanced?0.3:0.45)*h);
    n.vx*=damp;n.vy*=damp;n.vz*=damp;
    n.px=n.x;n.py=n.y;n.pz=n.z;
    n.x+=n.vx*h;n.y+=n.vy*h;n.z+=n.vz*h;
@@ -449,8 +484,8 @@ function simStep(sim,dt,opts){
     if(m.props.tensionOnly&&C<=0){m.force=0;continue;}
     dx/=len;dy/=len;dz/=len;
     const w=a.invMass+b.invMass; if(w===0)continue;
-    const ea=m.props.ea*m.stiffMul;
-    const alpha=(rest/Math.max(1,ea))/(h*h);
+    const ea=memberTangentEA(m,len,advanced);
+    const alpha=(rest/Math.max(1,ea))/(h*h)*(advanced?0.48:0.72);
     const dl=(-C-alpha*m.lambda)/(w+alpha);
     m.lambda+=dl;
     a.x-=dx*dl*a.invMass;a.y-=dy*dl*a.invMass;a.z-=dz*dl*a.invMass;
@@ -537,6 +572,7 @@ function simStep(sim,dt,opts){
    if(n.pinned)continue;
    n.vx=(n.x-n.px)/h;n.vy=(n.y-n.py)/h;n.vz=(n.z-n.pz)/h;
   }
+  updateDebris(sim,h);
  }
  /* forces, stress ratios, failure (once per frame) */
  for(const m of sim.members){
@@ -545,10 +581,9 @@ function simStep(sim,dt,opts){
   const len=dist3(a,b);
   /* XPBD lambda -> force. Sign: lambda<0 when stretched (tension). */
   let force=-m.lambda/(h*h);
-  /* Blend with strain-based estimate for stability of readout */
-  const strain=(len-(m.rest+m.plastic))/Math.max(0.1,m.rest);
-  const strainForce=strain*m.props.ea*m.stiffMul;
-  force=0.55*force+0.45*strainForce;
+  /* Log flex force-extension is the member's real force curve */
+  const strainForce=memberForce(m,len);
+  force=1.0*force+0.2*strainForce;
   if(m.props.tensionOnly&&force<0)force=0;
   m.force=force;
   const fatigueMul=1-0.72*m.fatigueDamage;
@@ -581,16 +616,21 @@ function simStep(sim,dt,opts){
   if(failRatio>1){
     if(bendMode&&advanced){
       /* keeps pushing, weaker and weaker as it bends */
-      m.bendDamage=clamp(m.bendDamage+(failRatio-1)*dt*1.6,0,1);
+      m.bendDamage=clamp(m.bendDamage+(failRatio-1)*dt*2.6,0,1);
       m.stiffMul=Math.max(0.06,1-m.bendDamage*0.92);
       m.plastic+=Math.sign(force||1)*(failRatio-1)*dt*0.05;
-      if(m.bendDamage>=1||failRatio>2.4)breakMember(sim,m);
+      if(m.bendDamage>=1||failRatio>2.2||len>(m.rest+m.plastic)*1.45)breakMember(sim,m);
     }else if(bendMode&&!advanced){
       /* simple physics: member breaks, bend is faked visually */
-      breakMember(sim,m);m.ghost=1;
+      m.ghost=1;breakMember(sim,m);
     }else{
       breakMember(sim,m);
     }
+  }else if(bendMode&&advanced&&m.bendDamage>0.25&&m.ratioSmooth>0.55){
+    /* sustained near-yield load keeps bending it until it tears */
+    m.bendDamage=clamp(m.bendDamage+dt*(0.035+Math.max(0,m.ratioSmooth-0.70)*(0.6+m.bendDamage*3)),0,1);
+    m.stiffMul=Math.max(0.06,1-m.bendDamage*0.92);
+    if(m.bendDamage>=1)breakMember(sim,m);
   }else if(advanced&&m.bendDamage>0){
     m.stiffMul=Math.max(0.06,1-m.bendDamage*0.92);
   }
@@ -605,6 +645,67 @@ function simStep(sim,dt,opts){
 function breakMember(sim,m){
  if(m.broken)return;
  m.broken=true;m.ratio=0;m.force=0;sim.brokenCount++;
+ spawnDebris(sim,m);
+}
+/* Broken members NEVER disappear (Cayden 2026-12-22, any mode).
+   A break leaves two physical fragments, each still attached to its own
+   node with a free jagged end that swings/falls and rests on terrain or
+   road deck. They carry no structural load. Cleared only on reset/rebuild
+   (a fresh sim). */
+function spawnDebris(sim,m){
+ if(!sim.debris)sim.debris=[];
+ if(sim.debris.some(d=>d.memberId===m.id))return;
+ const a=sim.byId[m.a],b=sim.byId[m.b];if(!a||!b)return;
+ const mx=(a.x+b.x)/2,my=(a.y+b.y)/2,mz=((a.z||0)+(b.z||0))/2;
+ const fragLen=Math.max(0.08,(m.rest+m.plastic)/2*0.96);
+ /* slight recoil apart along the member, like a real snap */
+ let dx=b.x-a.x,dy=b.y-a.y,dz=(b.z||0)-(a.z||0);
+ const L=Math.hypot(dx,dy,dz)||1;dx/=L;dy/=L;dz/=L;
+ const mk=(node,sign)=>({memberId:m.id,mat:m.mat,nodeId:node.id,
+   x:mx+dx*0.03*sign,y:my+dy*0.03*sign,z:mz+dz*0.03*sign,
+   px:mx,py:my,pz:mz,vx:(a.vx+b.vx)/2-dx*sign*0.7,vy:(a.vy+b.vy)/2-dy*sign*0.7,
+   vz:((a.vz||0)+(b.vz||0))/2-dz*sign*0.7,len:fragLen,bend:!!m.ghost});
+ sim.debris.push(mk(a,-1),mk(b,1));
+}
+function updateDebris(sim,h){
+ if(!sim.debris||!sim.debris.length)return;
+ for(const d of sim.debris){
+   const n=sim.byId[d.nodeId];if(!n)continue;
+   d.px=d.x;d.py=d.y;d.pz=d.z;
+   d.vy-=9.81*h;
+   const damp=Math.exp(-0.6*h);d.vx*=damp;d.vy*=damp;d.vz*=damp;
+   d.x+=d.vx*h;d.y+=d.vy*h;d.z+=d.vz*h;
+   if(S.dim===2)d.z=0;
+   /* rigid-ish fragment: free end stays len from its node (2 passes) */
+   for(let it=0;it<2;it++){
+     let dx=d.x-n.x,dy=d.y-n.y,dz=d.z-(n.z||0);
+     const dist=Math.hypot(dx,dy,dz)||1e-9;
+     const diff=(dist-d.len)/dist;
+     if(n.pinned){d.x-=dx*diff;d.y-=dy*diff;d.z-=dz*diff;}
+     else{
+       /* node is much heavier than a fragment end: mostly move the end */
+       d.x-=dx*diff*0.92;d.y-=dy*diff*0.92;d.z-=dz*diff*0.92;
+       n.x+=dx*diff*0.08;n.y+=dy*diff*0.08;n.z+=dz*diff*0.08;
+     }
+     /* rest on terrain / walls */
+     const gh=terrainHeight(d.x)+0.05;
+     if(d.y<gh)d.y=gh;
+     /* rest on unbroken road deck */
+     for(const m of sim.members){
+       if(m.broken||m.mat!=="deck")continue;
+       const A=sim.byId[m.a],B=sim.byId[m.b];
+       const abx=B.x-A.x,aby=B.y-A.y,abz=B.z-A.z;
+       const t=clamp(((d.x-A.x)*abx+(d.y-A.y)*aby+(d.z-A.z)*abz)/Math.max(1e-9,abx*abx+aby*aby+abz*abz),0,1);
+       const cx=A.x+abx*t,cy=A.y+aby*t,cz=A.z+abz*t;
+       let nx=d.x-cx,ny=d.y-cy,nz=d.z-cz;
+       const dd=Math.hypot(nx,ny,nz);
+       if(dd<0.14&&dd>1e-9){nx/=dd;ny/=dd;nz/=dd;
+         d.x=cx+nx*0.14;d.y=cy+ny*0.14;d.z=cz+nz*0.14;}
+     }
+   }
+   d.vx=(d.x-d.px)/h;d.vy=(d.y-d.py)/h;d.vz=(d.z-d.pz)/h;
+   if(d.y<=terrainHeight(d.x)+0.06){d.vx*=0.9;d.vz*=0.9;if(d.vy<0)d.vy=0;}
+ }
 }
 /* ---------------- Camera / projection ---------------- */
 const cv=$("#cv"),ctx=cv.getContext("2d");
@@ -689,11 +790,27 @@ function draw(){
    const props=memberProps(m);
    const wpx=clamp((props.dia*pa.scale)*1.15,2.5,16);
    if(sm&&sm.broken){
-     if(sm.ghost>0){
-       /* faked bend ghost (simple physics bend mode) */
-       const mx=(pa.x+pb.x)/2,my=(pa.y+pb.y)/2+16*sm.ghost;
-       ctx.strokeStyle="rgba(255,120,90,.75)";ctx.lineWidth=wpx*0.8;
-       ctx.beginPath();ctx.moveTo(pa.x,pa.y);ctx.quadraticCurveTo(mx,my,pb.x,pb.y);ctx.stroke();
+     /* Broken members NEVER disappear, any mode: draw the two physical
+        debris fragments (darkened, jagged free ends). Fallback: dashed
+        line node-to-node so it can never vanish. */
+     const frags=(sim.debris||[]).filter(d=>d.memberId===m.id);
+     ctx.lineCap="round";
+     if(frags.length){
+       for(const d of frags){
+         const n=sim.byId[d.nodeId],pn=project(n),pf=project(d);
+         ctx.strokeStyle="rgba(255,110,85,.92)";ctx.lineWidth=wpx*0.92;
+         ctx.beginPath();ctx.moveTo(pn.x,pn.y);ctx.lineTo(pf.x,pf.y);ctx.stroke();
+         ctx.strokeStyle=props.color;ctx.lineWidth=Math.max(1.4,wpx*0.45);
+         ctx.beginPath();ctx.moveTo(pn.x,pn.y);ctx.lineTo(pf.x,pf.y);ctx.stroke();
+         /* jagged broken end */
+         ctx.strokeStyle="#ffd9d0";ctx.lineWidth=1.8;
+         ctx.beginPath();
+         ctx.moveTo(pf.x-4,pf.y-3);ctx.lineTo(pf.x+1,pf.y+1);ctx.lineTo(pf.x-2,pf.y+4);
+         ctx.stroke();
+       }
+     }else{
+       ctx.strokeStyle="rgba(255,110,85,.8)";ctx.lineWidth=wpx*0.8;ctx.setLineDash([5,5]);
+       ctx.beginPath();ctx.moveTo(pa.x,pa.y);ctx.lineTo(pb.x,pb.y);ctx.stroke();ctx.setLineDash([]);
      }
      continue;
    }
@@ -733,10 +850,20 @@ function draw(){
    drag.preview.forEach((p,i)=>{const s=project(p);i?ctx.lineTo(s.x,s.y):ctx.moveTo(s.x,s.y)});
    ctx.stroke();ctx.setLineDash([]);
  }
+ /* box-select rectangle */
+ if(drag&&drag.type==="box"&&drag.ex!==undefined){
+   const x=Math.min(drag.sx,drag.ex),y=Math.min(drag.sy,drag.ey);
+   const w=Math.abs(drag.ex-drag.sx),h=Math.abs(drag.ey-drag.sy);
+   ctx.fillStyle="rgba(255,179,64,.14)";ctx.fillRect(x,y,w,h);
+   ctx.strokeStyle="#ffb340";ctx.lineWidth=1.6;ctx.setLineDash([6,4]);
+   ctx.strokeRect(x,y,w,h);ctx.setLineDash([]);
+ }
  /* nodes */
  for(const n of S.nodes){
    const p=posOf(n.id),s=project(p);
    if(n.pinned){
+     if(S.selected.has(n.id)){ctx.strokeStyle="#ffb340";ctx.lineWidth=2.6;
+       ctx.beginPath();ctx.arc(s.x,s.y,12,0,7);ctx.stroke();}
      ctx.fillStyle="#4fc3f7";
      ctx.beginPath();ctx.moveTo(s.x,s.y-8);ctx.lineTo(s.x-8,s.y+7);ctx.lineTo(s.x+8,s.y+7);ctx.closePath();ctx.fill();
      ctx.strokeStyle="#dff4ff";ctx.lineWidth=1.4;ctx.stroke();
@@ -842,15 +969,20 @@ function drawTerrain(){
 }
 function drawGrid(){
  const g=S.gridSize;
- ctx.strokeStyle="rgba(120,150,190,.13)";ctx.lineWidth=1;
  if(S.dim===2){
    const x0=Math.floor((S.cam.x-VW/S.cam.scale)/g)*g,x1=S.cam.x+VW/S.cam.scale;
    const y0=Math.floor((S.cam.y-VH/S.cam.scale)/g)*g,y1=S.cam.y+VH/S.cam.scale;
-   ctx.beginPath();
-   for(let x=x0;x<=x1;x+=g){const a=project({x,y:y0,z:0}),b=project({x,y:y1,z:0});ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);}
-   for(let y=y0;y<=y1;y+=g){const a=project({x:x0,y,z:0}),b=project({x:x1,y,z:0});ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);}
-   ctx.stroke();
+   /* fine minor grid (default 0.5 m) + stronger major line every 2 m */
+   for(const[major,style]of[[false,"rgba(120,150,190,.09)"],[true,"rgba(120,150,190,.22)"]]){
+     ctx.strokeStyle=style;ctx.lineWidth=1;ctx.beginPath();
+     for(let x=x0;x<=x1;x+=g){if((Math.abs(x%2)<0.01)!==major)continue;
+       const a=project({x,y:y0,z:0}),b=project({x,y:y1,z:0});ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);}
+     for(let y=y0;y<=y1;y+=g){if((Math.abs(y%2)<0.01)!==major)continue;
+       const a=project({x:x0,y,z:0}),b=project({x:x1,y,z:0});ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);}
+     ctx.stroke();
+   }
  }else{
+   ctx.strokeStyle="rgba(120,150,190,.13)";ctx.lineWidth=1;
    ctx.beginPath();
    for(let x=-20;x<=20;x+=g*2){const a=project({x,y:0,z:-20}),b=project({x,y:0,z:20});ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);}
    for(let z=-20;z<=20;z+=g*2){const a=project({x:-20,y:0,z}),b=project({x:20,y:0,z});ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);}
@@ -979,7 +1111,7 @@ function deleteLiveAt(sx,sy){
  if(m){
    S.members=S.members.filter(x=>x.id!==m.id);
    if(S.sim){const sm=S.sim.members.find(x=>x.id===m.id);
-     if(sm&&!sm.broken){sm.broken=true;S.sim.brokenCount++;}}
+     if(sm)breakMember(S.sim,sm);}
    toast("Member deleted live 💥");return true;
  }
  const n=pickNode(sx,sy);
@@ -987,7 +1119,7 @@ function deleteLiveAt(sx,sy){
    const dead=S.members.filter(x=>x.a===n.id||x.b===n.id).map(x=>x.id);
    S.members=S.members.filter(x=>x.a!==n.id&&x.b!==n.id);
    S.nodes=S.nodes.filter(x=>x.id!==n.id);
-   if(S.sim)for(const sm of S.sim.members)if(dead.includes(sm.id)&&!sm.broken){sm.broken=true;S.sim.brokenCount++;}
+   if(S.sim)for(const sm of S.sim.members)if(dead.includes(sm.id))breakMember(S.sim,sm);
    toast("Node + its members deleted live");return true;
  }
  return false;
@@ -1027,6 +1159,82 @@ function toast(msg,ms){
  clearTimeout(toastTimer);
  toastTimer=setTimeout(()=>el.style.display="none",ms||2600);
 }
+/* ---- selection + anchoring (fixed v1.2: select was falling through to
+   pan/orbit during tests; anchors could not be removed) ---- */
+function toggleAnchorNodes(ids,force){
+ /* force=true anchor all, false unanchor all, undefined flip each.
+    Works build + live/paused test, single or many, level anchors too. */
+ let changed=0;
+ for(const id of ids){
+   const n=nodeById(id);if(!n)continue;
+   const target=force!==undefined?force:!n.pinned;
+   if(n.pinned===target)continue;
+   n.pinned=target;changed++;
+   if(S.sim&&S.sim.byId[id]){
+     const sn=S.sim.byId[id];
+     sn.pinned=target;sn.invMass=target?0:1/Math.max(2,sn.mass);
+     if(!target){sn.vx=0;sn.vy=0;sn.vz=0;sn.px=sn.x;sn.py=sn.y;sn.pz=sn.z;}
+   }
+ }
+ return changed;
+}
+function anchorSelection(force){
+ const ids=[...S.selected];
+ if(!ids.length){toast("Select node(s) first (👆 Select), then anchor/unanchor");return 0;}
+ pushUndo();
+ const n=toggleAnchorNodes(ids,force);
+ toast(force?"⚓ Anchored "+n+" node(s)":force===false?"⚓ Anchor removed from "+n+" node(s) — normal node(s) now"
+   :"⚓ Toggled anchor on "+n+" node(s)");
+ refreshUI();return n;
+}
+function selectAt(sx,sy,shift){
+ const o=pickObject(sx,sy);
+ if(o){S.selObject=o.id;
+   toast(`Selected ${o.kind==="car"?"car":"weight"}: ${o.mass} kg — adjust in the test panel`);
+   return{type:"object",id:o.id};}
+ const n=pickNode(sx,sy,34);
+ if(n){
+   if(shift){S.selected.has(n.id)?S.selected.delete(n.id):S.selected.add(n.id);}
+   else if(!S.selected.has(n.id)){S.selected=new Set([n.id]);S.selMembers.clear();}
+   return{type:"node",id:n.id};
+ }
+ const m=pickMember(sx,sy);
+ if(m){
+   if(shift){S.selMembers.add(m.id);S.selected.add(m.a);S.selected.add(m.b);}
+   else{S.selMembers=new Set([m.id]);S.selected=new Set([m.a,m.b]);}
+   showMemberInfo(m);
+   return{type:"member",id:m.id};
+ }
+ if(!shift){S.selected.clear();S.selMembers.clear();S.selObject=null;}
+ return{type:"empty"};
+}
+function boxSelect(x0,y0,x1,y1,shift){
+ const[xa,xb]=[Math.min(x0,x1),Math.max(x0,x1)];
+ const[ya,yb]=[Math.min(y0,y1),Math.max(y0,y1)];
+ const posOf=id=>S.testing&&S.sim?S.sim.byId[id]:nodeById(id);
+ const inside=p=>{const s=project(p);return s.x>=xa&&s.x<=xb&&s.y>=ya&&s.y<=yb;};
+ const nodes=S.nodes.filter(n=>inside(posOf(n.id)));
+ if(!shift){S.selected.clear();S.selMembers.clear();}
+ nodes.forEach(n=>S.selected.add(n.id));
+ for(const m of S.members)
+   if(S.selected.has(m.a)&&S.selected.has(m.b))S.selMembers.add(m.id);
+ const objs=(S.testing&&S.sim?S.sim.weights:S.weights).filter(o=>inside(o));
+ if(objs.length)S.selObject=objs[0].id;
+ return{nodes:nodes.length,members:S.selMembers.size,objects:objs.length};
+}
+function deleteSelection(){
+ if(!S.selected.size&&!S.selMembers.size){toast("Nothing selected");return;}
+ pushUndo();
+ const memberIds=new Set(S.selMembers);
+ const nodeIds=new Set([...S.selected].filter(id=>{const n=nodeById(id);return n&&!n.pinned;}));
+ for(const m of S.members)if(nodeIds.has(m.a)||nodeIds.has(m.b))memberIds.add(m.id);
+ S.members=S.members.filter(m=>!memberIds.has(m.id));
+ S.nodes=S.nodes.filter(n=>!nodeIds.has(n.id));
+ if(S.sim)for(const sm of S.sim.members)if(memberIds.has(sm.id))breakMember(S.sim,sm);
+ S.selected.clear();S.selMembers.clear();
+ toast("Deleted selection"+(S.testing?" live — broken pieces stay as debris":""));
+ refreshUI();
+}
 const pointers=new Map();
 let pinchDist=0;
 cv.addEventListener("pointerdown",e=>{
@@ -1035,14 +1243,45 @@ cv.addEventListener("pointerdown",e=>{
  if(pointers.size===2){
    const p=[...pointers.values()];
    pinchDist=Math.hypot(p[0].x-p[1].x,p[0].y-p[1].y);
-   drag={type:"pinch"};
+   drag={type:"pinch",mx:(p[0].x+p[1].x)/2,my:(p[0].y+p[1].y)/2,cam:{...S.cam}};
    return;
  }
  const sx=e.offsetX,sy=e.offsetY;
  const w=screenToWorld(sx,sy);
- if(e.button===2||S.tool==="pan"||e.spaceKey){
+ if(e.button===1||e.button===2||S.tool==="pan"||cv.spaceKey){
+   if(cv.spaceKey)cv.spaceDragged=true;
    drag={type:"pan",sx,sy,cam:{...S.cam}};
    return;
+ }
+ /* 👆 Select works everywhere: build, running test, paused test, 2D+3D.
+    It never pans/orbits — that's the ✋ Pan tool / right-drag / space. */
+ if(S.tool==="select"){
+   const hit=selectAt(sx,sy,e.shiftKey);
+   if(hit.type==="node"){
+     if(!S.testing)pushUndo();
+     drag={type:"move",sx,sy,moved:false,
+       orig:[...S.selected].map(id=>{const o=nodeById(id);
+         const so=S.testing&&S.sim?S.sim.byId[id]:null;
+         return{id,x:o.x,y:o.y,z:o.z,sx:so?so.x:null,sy:so?so.y:null,sz:so?so.z:null};})};
+   }else if(hit.type==="empty"){
+     drag={type:"box",sx,sy,ex:sx,ey:sy,shift:!!e.shiftKey};
+   }else drag={type:"selectClick",sx,sy};
+   refreshUI();return;
+ }
+ /* ⚓ Anchor tool toggles: anchored -> normal node, normal -> anchored */
+ if(S.tool==="anchor"){
+   const n=pickNode(sx,sy,40);
+   if(n){
+     pushUndo();toggleAnchorNodes([n.id]);
+     toast(n.pinned?"⚓ Node anchored (pinned)":"⚓ Anchor removed — normal node now");
+   }else{
+     pushUndo();
+     const an=addNode(w.x,Math.max(w.y,terrainHeight(w.x)),w.z||0,true);
+     if(S.testing&&S.sim)liveAddNode(an);
+     S.selected=new Set([an.id]);
+     toast("⚓ New anchor node placed");
+   }
+   refreshUI();return;
  }
  /* ---- give it hell: test tools work live AND paused, no lockout ---- */
  if(S.tool==="grab"){
@@ -1084,11 +1323,7 @@ cv.addEventListener("pointerdown",e=>{
        toast(n.pinned?"Anchored live":"Anchor removed live");}
      refreshUI();return;
    }
-   if(S.tool==="select"){
-     const o=pickObject(sx,sy);
-     if(o){S.selObject=o.id;toast(`Selected ${o.kind==="car"?"car":"weight"}: ${o.mass} kg — adjust below`);refreshUI();return;}
-   }
-   drag={type:"pan",sx,sy,cam:{...S.cam}};
+   /* other tools during a test: do nothing on empty click (no pan hijack) */
    return;
  }
  pushUndo();
@@ -1142,6 +1377,11 @@ cv.addEventListener("pointermove",e=>{
      if(S.dim===2)S.cam.scale=clamp(S.cam.scale*f,4,220);
      else S.cam.dist=clamp(S.cam.dist/f,8,140);
    }
+   const mx=(p[0].x+p[1].x)/2,my=(p[0].y+p[1].y)/2;
+   if(S.dim===2&&drag.cam){
+     S.cam.x=drag.cam.x-(mx-drag.mx)/S.cam.scale;
+     S.cam.y=drag.cam.y+(my-drag.my)/S.cam.scale;
+   }
    pinchDist=d;return;
  }
  if(drag.type==="pan"){
@@ -1165,13 +1405,20 @@ cv.addEventListener("pointermove",e=>{
  }else if(drag.type==="parabola"){
    drag.end=w;drag.preview=parabolaPoints(drag.start,w);
  }else if(drag.type==="move"){
+   if(Math.hypot(sx-drag.sx,sy-drag.sy)>4)drag.moved=true;
+   if(S.testing&&!S.paused)return; /* running test: select only, 🖐 Grab pulls */
    const dx=(sx-drag.sx)/(S.dim===2?S.cam.scale:26);
    const dy=-(sy-drag.sy)/(S.dim===2?S.cam.scale:26);
    for(const o of drag.orig){
      const n=nodeById(o.id);if(!n)continue;
      let nx=o.x+dx,ny=Math.max(terrainHeight(o.x+dx),o.y+dy);
-     if(S.snap){nx=Math.round(nx/S.gridSize)*S.gridSize;ny=Math.round(ny/S.gridSize)*S.gridSize;}
+     if(S.snap&&!S.testing){nx=Math.round(nx/S.gridSize)*S.gridSize;ny=Math.round(ny/S.gridSize)*S.gridSize;}
      n.x=nx;n.y=ny;
+     if(S.testing&&S.sim&&S.sim.byId[o.id]&&o.sx!==null){
+       const sn=S.sim.byId[o.id];
+       sn.x=o.sx+dx;sn.y=Math.max(terrainHeight(o.sx+dx),o.sy+dy);
+       sn.px=sn.x;sn.py=sn.y;sn.vx=0;sn.vy=0;
+     }
    }
    syncRepeats();
  }else if(drag.type==="box"){
@@ -1213,9 +1460,13 @@ cv.addEventListener("pointerup",e=>{
    }
    tutorialEvent("member");
  }else if(d.type==="box"){
-   const x0=Math.min(d.sx,sx),x1=Math.max(d.sx,sx),y0=Math.min(d.sy,sy),y1=Math.max(d.sy,sy);
-   S.selected=new Set(S.nodes.filter(n=>{const p=project(n);return p.x>=x0&&p.x<=x1&&p.y>=y0&&p.y<=y1}).map(n=>n.id));
-   if(S.selected.size)toast(`${S.selected.size} nodes selected — copy, repeat floors, or drag to move`);
+   if(Math.hypot(sx-d.sx,sy-d.sy)<5){
+     if(!d.shift){S.selected.clear();S.selMembers.clear();S.selObject=null;}
+   }else{
+     const r=boxSelect(d.sx,d.sy,sx,sy,d.shift);
+     toast(r.nodes?`${r.nodes} node(s), ${r.members} member(s) selected — ⚓ anchor/unanchor below, copy, or drag to move`
+                  :"Nothing in that box");
+   }
  }else if(d.type==="grab"){
    clearGrab(S.sim);
  }else if(d.type==="liveMember"){
@@ -1369,6 +1620,17 @@ function buildTools(){
  h+=`<h4>Tools</h4>`;
  for(const[k,label]of TOOLS)
    h+=`<button data-tool="${k}" class="${S.tool===k?"on":""}">${label}</button>`;
+ h+=`<h4>View</h4>
+   <button id="gridBtnMain" class="${S.grid?"on":""}" title="Toggle grid (G)">▦ Grid ${S.grid?"on":"off"} (G)</button>
+   <button id="snapBtnMain" class="${S.snap?"on":""}" title="Snap to grid points">🧲 Snap ${S.snap?"on":"off"}</button>`;
+ if(S.selected.size||S.selMembers.size){
+   const selNodes=[...S.selected].map(nodeById).filter(Boolean);
+   const anyAnchored=selNodes.some(n=>n.pinned),anyFree=selNodes.some(n=>!n.pinned);
+   h+=`<h4>Selection (${S.selected.size} nodes)</h4>`;
+   if(anyFree)h+=`<button id="anchorSelBtn">⚓ Anchor selected (A)</button>`;
+   if(anyAnchored)h+=`<button id="unanchorSelBtn">⚓ Unanchor selected (A)</button>`;
+   h+=`<button id="delSelBtn">🗑 Delete selected</button>`;
+ }
  h+=`<h4>Give it hell</h4>`;
  for(const[k,label]of HELL_TOOLS)
    h+=`<button data-tool="${k}" class="${S.tool===k?"on":""}">${label}</button>`;
@@ -1390,6 +1652,11 @@ function buildTools(){
    S.tool=b.dataset.tool;
    refreshUI();
  });
+ const gb=$("#gridBtnMain");if(gb)gb.onclick=()=>{S.grid=!S.grid;toast("Grid "+(S.grid?"on":"off")+" (G toggles)");refreshUI();};
+ const snb=$("#snapBtnMain");if(snb)snb.onclick=()=>{S.snap=!S.snap;refreshUI();};
+ const ab=$("#anchorSelBtn");if(ab)ab.onclick=()=>anchorSelection(true);
+ const ub=$("#unanchorSelBtn");if(ub)ub.onclick=()=>anchorSelection(false);
+ const db=$("#delSelBtn");if(db)db.onclick=deleteSelection;
  const cb=$("#copyBtn");if(cb)cb.onclick=copySelection;
  const pb=$("#pasteBtn");if(pb)pb.onclick=()=>pasteClipboard();
  const rb=$("#repeatBtn");if(rb)rb.onclick=repeatFloors;
@@ -1398,9 +1665,9 @@ function buildTools(){
    member:"Drag from a point to place a member. Triangles are strong!",
    deck:"Drag to lay road deck — the truck drives on this.",
    node:"Tap to place a joint node.",
-   select:"Tap a node/member, drag a box to select many, drag nodes to move them.",
+   select:"Click/tap a node, member, car or weight. Drag a box to select many. Drag selected nodes to move (build/paused). Shift adds. Pan is ✋ / right-drag / space.",
    delete:"Tap a node or member to delete it.",
-   anchor:"Tap a node to pin it to the ground (or unpin).",
+   anchor:"Click a node to anchor it; click an anchored node to turn it back into a normal node. Or select nodes and use ⚓ Anchor/Unanchor (A).",
    pan:S.dim===3?"Drag to orbit. Shift-drag pans. Scroll/pinch zooms.":"Drag to pan. Scroll/pinch zooms.",
    line:"Drag a line — it fills with members of the current material.",
    parabola:"Drag across: the drag height sets the arch/sag. Great for arches & cables.",
@@ -1725,7 +1992,28 @@ function importCode(code){
 function openModal(id){$("#"+id).classList.add("show")}
 function closeModal(id){$("#"+id).classList.remove("show")}
 $$(".modal").forEach(m=>m.addEventListener("click",e=>{if(e.target===m)m.classList.remove("show")}));
-const DEVLOG=`v1.1 — give it hell (2026-12-22, Cayden's pre-test changes)
+const DEVLOG=`v1.2 — Cayden's first testing round fixes (2026-12-22)
+• Broken members NEVER disappear, any mode (simple/advanced, bend/snap).
+  A break leaves two physical fragments hanging from their nodes, swinging
+  and resting on terrain/road. They carry no load. Reset/rebuild clears them.
+• Grid toggle is now in the main tools (▦ Grid, or press G) instead of
+  buried in Advanced. Default grid is finer: 0.5 m minor, 2 m major.
+• Real-time physics feel is Poly Bridge / Poly Bridge 2 style (springy,
+  visible flex, simulated collapse). West Point is only the reference for
+  material settings — it detected failure statically, never simulated it.
+• Everything flexes a little: joints and members have slight realistic
+  non-rigidity with a logarithmic force-extension curve — gives visibly
+  under load, then stiffens log-wise so forces don't rip nodes open.
+• 👆 Select FIXED: it was falling through to pan/orbit during tests.
+  Click-select nodes/members/cars/weights and drag box-selection now work
+  in build, running test and paused test, 2D and 3D, mouse and touch.
+  Pan/orbit is separate: ✋ tool, right/middle-drag, hold Space+drag,
+  two-finger drag. Tap Space still pauses.
+• ⚓ Anchors can be removed: click an anchored node with the Anchor tool,
+  or select node(s) and use ⚓ Unanchor selected (or press A). Works live
+  during a test, on many nodes at once, level anchors included.
+
+v1.1 — give it hell (2026-12-22, Cayden's pre-test changes)
 • Collision default: only walls/terrain + road deck are solid. Members,
   nodes, cars and weights pass through each other (cars/weights still
   stack on each other). ⚙ Advanced → Test → "Full collision" makes every
@@ -1805,7 +2093,7 @@ const HELP=`<h3>The loop</h3>
 <h3>Saving</h3>
 <p>💾 Saves: 8 slots in this browser plus export/import files and codes. Browser storage can be erased — export anything you love.</p>
 <h3>Keys</h3>
-<p>Ctrl+Z undo · Ctrl+Y redo · Ctrl+C/V copy/paste selection · Space+drag pan · scroll zoom · right-drag orbit in 3D.</p>`;
+<p><b>G</b> grid on/off · <b>A</b> anchor/unanchor selected nodes · Ctrl+Z undo · Ctrl+Y redo · Ctrl+C/V copy/paste · tap <b>Space</b> pause, hold Space+drag pan · right-drag pan/orbit · scroll/pinch zoom. 👆 Select never pans — click things, or drag a box around them. Broken members stay as debris; they never vanish.</p>`;
 const TUTORIAL=[
  ["Welcome to TrussWorks 🏗","You build bridges and skyscrapers out of nodes and members, then test them until they break — or don't. Triangles are strong. Rectangles fold. That's basically engineering."],
  ["Build","Pick a material on the left, then drag on the canvas to place a member. Drag from an existing joint to connect to it. The 🛣 Road tool lays deck the truck can drive on."],
@@ -1885,8 +2173,14 @@ function buildLevels(){
  }
 }
 window.addEventListener("keydown",e=>{
- if(e.key===" "&&S.testing&&document.activeElement.tagName!=="INPUT"){e.preventDefault();togglePause();return;}
- if(e.key===" "){cv.spaceKey=true;}
+ const typing=document.activeElement.tagName==="INPUT"||document.activeElement.tagName==="TEXTAREA";
+ if(e.key===" "&&!typing){e.preventDefault();if(!e.repeat){cv.spaceKey=true;cv.spaceDragged=false;}return;}
+ if(typing)return;
+ if(e.key.toLowerCase()==="g"&&!e.ctrlKey&&!e.metaKey){
+   S.grid=!S.grid;toast("Grid "+(S.grid?"on":"off"));refreshUI();return;}
+ if(e.key.toLowerCase()==="a"&&!e.ctrlKey&&!e.metaKey&&S.selected.size){
+   const anyFree=[...S.selected].some(id=>{const n=nodeById(id);return n&&!n.pinned;});
+   anchorSelection(anyFree);return;}
  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="z"){e.preventDefault();undo();}
  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="y"){e.preventDefault();redo();}
  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="c")copySelection();
@@ -1901,7 +2195,12 @@ window.addEventListener("keydown",e=>{
    }
  }
 });
-window.addEventListener("keyup",e=>{if(e.key===" ")cv.spaceKey=false;});
+window.addEventListener("keyup",e=>{
+ if(e.key!==" ")return;
+ const wasDrag=cv.spaceDragged;cv.spaceKey=false;cv.spaceDragged=false;
+ /* tap space = pause/resume; hold space + drag = pan (no pause) */
+ if(S.testing&&!wasDrag&&document.activeElement.tagName!=="INPUT")togglePause();
+});
 /* autosave (structure only, sandbox) */
 setInterval(()=>{
  if(!S.testing&&S.members.length)lsSet(LS.auto,serializeStructure("autosave"));
@@ -1961,6 +2260,8 @@ globalThis.TrussWorks={S,MATERIALS,STEELS,SECTIONS,LEVELS,memberProps,bucklingFa
  exportCode,importCode,repeatFloors,syncRepeats,loadExample,loadLevel,DEVLOG,
  linePoints,parabolaPoints,createMemberWithSymmetry,copySelection,pasteClipboard,checkLen,
  spawnObject,setObjectMass,attachRopeToNode,setGrab,clearGrab,grabPoint,
+ selectAt,boxSelect,toggleAnchorNodes,anchorSelection,deleteSelection,
+ memberForce,memberTangentEA,spawnDebris,project,
  startTest,stopTest,togglePause,deleteLiveAt,liveAddMember,liveAddNode};
 </script>
 </body>

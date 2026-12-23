@@ -91,3 +91,16 @@ the goal `GOAL.md` design notes, and Cayden's 2026-12-22 start message.
 - [x] Pause time, rope a car underneath the bridge, resume, it hangs/swings
 - [x] Delete member live during test; add member/node live; anchor live
 - [x] Pause/resume + slow-mo
+
+## v1.2 — Cayden's first testing round (2026-12-22 19:32 CST)
+
+- [x] Broken members never disappear, any mode (physical debris fragments)
+- [x] Grid toggle in main/simple UI + G key; default grid finer (0.5 m)
+- [x] Slight flex/non-rigidity in all nodes/joints/members, log-based
+- [x] Real-time physics feel based on Poly Bridge / Poly Bridge 2
+- [x] West Point = material/structural settings reference only (static
+      failure detection, no real-time simulation — TrussWorks simulates it)
+- [x] Select tool fixed: click-select + drag box-select, build/test/paused,
+      2D+3D, mouse+touch; pan/orbit separate
+- [x] Anchor nodes can be unanchored back to normal (tool click, selection
+      buttons, A key; live, multi-node, level anchors)

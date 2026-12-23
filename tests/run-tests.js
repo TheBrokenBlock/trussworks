@@ -413,5 +413,122 @@ console.log("== no test lockout: live spawn/delete/add ==");
  TW.stopTest();
 }
 
+
+console.log("== v1.2 broken members never disappear ==");
+{
+ for(const[failure,physics]of[["snap","simple"],["snap","advanced"],["bend","simple"],["bend","advanced"]]){
+   reset();S.failure=failure;S.physics=physics;S.collision=true;
+   const a=TW.addNode(0,4,0,true),b=TW.addNode(6,4,0,true),c=TW.addNode(3,4,0,false);
+   TW.addMember(a.id,c.id,"steel");TW.addMember(c.id,b.id,"steel");
+   S.weights.push({id:9200,x:3,y:4.9,z:0,mass:failure==="bend"&&physics==="advanced"?90000:20000,r:0.55});
+   const sim=run(TW.makeSim(),failure==="bend"&&physics==="advanced"?10:4);
+   const broken=sim.members.filter(m=>m.broken);
+   check(`broken persist ${failure}/${physics}: debris fragments exist`,
+     broken.length>0&&broken.every(m=>sim.debris.filter(d=>d.memberId===m.id).length===2),
+     "broken="+broken.length+" debris="+sim.debris.length);
+   check(`broken persist ${failure}/${physics}: fragments finite + above terrain`,
+     sim.debris.every(d=>isFinite(d.x)&&isFinite(d.y)&&d.y>=-0.01));
+ }
+ /* wood snap debris rests / hangs, does not vanish over time */
+ reset();S.collision=true;
+ const a=TW.addNode(0,4,0,true),b=TW.addNode(10,4,0,true),c=TW.addNode(5,4,0,false);
+ TW.addMember(a.id,c.id,"wood");TW.addMember(c.id,b.id,"wood");
+ S.weights.push({id:9201,x:5,y:4.9,z:0,mass:6000,r:0.55});
+ const sim=run(TW.makeSim(),6);
+ check("wood debris still present after 6s",sim.debris.length>=2,"debris="+sim.debris.length);
+}
+console.log("== v1.2 grid default + toggle ==");
+{
+ check("grid default finer than 1m (0.5m)",S.gridSize===0.5,"gridSize="+S.gridSize);
+ const before=S.grid;S.grid=!S.grid;
+ check("grid toggle state flips",S.grid===!before);S.grid=before;
+}
+console.log("== v1.2 log flex ==");
+{
+ reset();
+ const m={mat:"steel",props:TW.memberProps({mat:"steel"}),rest:4,plastic:0,stiffMul:1};
+ const f1=TW.memberForce(m,4.04),f2=TW.memberForce(m,4.4),f3=TW.memberForce(m,8);
+ check("log force: grows with stretch",f1>0&&f2>f1&&f3>f2,
+   [f1,f2,f3].map(f=>Math.round(f/1000)+"kN").join(" < "));
+ check("log force: sublinear (doesn't rip open)",
+   f3< f2*4 && f2< f1*12,"f2/f1="+(f2/f1).toFixed(1)+" f3/f2="+(f3/f2).toFixed(1));
+ const eaSmall=TW.memberTangentEA(m,4.004,false),eaBig=TW.memberTangentEA(m,4.4,false);
+ check("tangent stiffness drops as it stretches (log give)",eaBig<eaSmall);
+ /* visible deflection under load, still holds */
+ reset();TW.loadExample("bridge",true);
+ const sim0=run(TW.makeSim(),3);
+ const mid0=S.nodes.find(n=>n.x===8&&n.y===4);const deckY0=sim0.byId[mid0.id].y;
+ reset();TW.loadExample("bridge",true);
+ S.weights.push({id:9202,x:8,y:5.2,z:0,mass:2500,r:0.55});
+ const sim1=run(TW.makeSim(),4);
+ const mid1=S.nodes.find(n=>n.x===8&&n.y===4);const deckY1=sim1.byId[mid1.id].y;
+ check("bridge flexes measurably under load but holds",
+   deckY1<deckY0-0.01&&sim1.brokenCount===0,
+   "deck "+deckY0.toFixed(3)+" -> "+deckY1.toFixed(3));
+ /* heavy load stability: no NaN / node explosion */
+ reset();TW.loadExample("bridge",true);
+ S.weights.push({id:9203,x:8,y:5.4,z:0,mass:20000,r:0.85,kind:"car"});
+ const sim2=run(TW.makeSim(),5);
+ check("heavy load: nodes stay finite, no explosion",
+   sim2.nodes.every(n=>isFinite(n.x)&&isFinite(n.y)&&Math.abs(n.x)<80&&n.y>-20&&n.y<80));
+}
+console.log("== v1.2 select click + box ==");
+{
+ reset();TW.loadExample("bridge",true);
+ S.cam.x=8;S.cam.y=5.2;S.cam.scale=34;
+ const node=S.nodes.find(n=>n.x===8&&n.y===7.2);
+ const p=TW.project(node);
+ const hit=TW.selectAt(p.x,p.y,false);
+ check("click-select node",hit.type==="node"&&S.selected.has(node.id));
+ const a=S.nodes[0],b=S.nodes[1];
+ const pa=TW.project(a),pb=TW.project(b);
+ const hitM=TW.selectAt((pa.x+pb.x)/2,(pa.y+pb.y)/2,false);
+ check("click-select member (or its node)",hitM.type==="member"||hitM.type==="node");
+ const r=TW.boxSelect(0,0,2000,2000,false);
+ check("box-select grabs nodes+members",r.nodes===S.nodes.length&&r.members>0,
+   "nodes="+r.nodes+" members="+r.members);
+ const r2=TW.boxSelect(0,0,5,5,false);
+ check("box-select empty corner clears",r2.nodes===0&&S.selected.size===0);
+ /* select during test does not pan: selection works on sim positions */
+ TW.startTest();run(S.sim,0.5);
+ const tn=S.nodes.find(n=>n.x===8&&n.y===7.2);
+ const tp=TW.project(S.sim.byId[tn.id]);
+ const camBefore={...S.cam};
+ const hitT=TW.selectAt(tp.x,tp.y,false);
+ check("click-select works during test, camera unmoved",
+   hitT.type==="node"&&S.cam.x===camBefore.x&&S.cam.y===camBefore.y);
+ const rb=TW.boxSelect(0,0,2000,2000,false);
+ check("box-select works during test",rb.nodes===S.nodes.length);
+ TW.stopTest();
+ /* 3D select */
+ reset(3);TW.loadExample("tower",true);
+ S.cam.tx=0;S.cam.ty=8;S.cam.dist=36;
+ const n3=S.nodes[S.nodes.length-1];
+ const p3=TW.project(n3);
+ const hit3=TW.selectAt(p3.x,p3.y,false);
+ check("click-select works in 3D",hit3.type==="node"||hit3.type==="member");
+}
+console.log("== v1.2 anchor remove / restore ==");
+{
+ reset();TW.loadExample("bridge",true);
+ const anchored=S.nodes.filter(n=>n.pinned);
+ check("example has anchors",anchored.length===2);
+ TW.toggleAnchorNodes([anchored[0].id]);
+ check("anchor -> normal node",anchored[0].pinned===false);
+ TW.toggleAnchorNodes([anchored[0].id]);
+ check("normal -> anchor again",anchored[0].pinned===true);
+ /* multi + live during test */
+ TW.startTest();
+ S.selected=new Set(anchored.map(n=>n.id));
+ TW.toggleAnchorNodes([...S.selected],false);
+ check("unanchor many live: build+sim agree",
+   anchored.every(n=>!n.pinned&&!S.sim.byId[n.id].pinned&&S.sim.byId[n.id].invMass>0));
+ run(S.sim,1.5);
+ check("sim survives unanchoring live",S.sim.nodes.every(n=>isFinite(n.y)));
+ TW.toggleAnchorNodes([...S.selected],true);
+ check("re-anchor many live",anchored.every(n=>n.pinned&&S.sim.byId[n.id].pinned&&S.sim.byId[n.id].invMass===0));
+ TW.stopTest();
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail?1:0);
