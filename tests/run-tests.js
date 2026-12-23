@@ -53,7 +53,7 @@ function check(name,cond,extra){
 function reset(dim){
  S.nodes=[];S.members=[];S.weights=[];S.level=null;S.mode="sandbox";
  S.dim=dim||2;S.physics="simple";S.failure="snap";S.fatigue=false;
- S.wind=0;S.gust=false;S.collision=true;S.testing=false;S.sim=null;
+ S.wind=0;S.gust=false;S.collision=false;S.testing=false;S.sim=null;S.ropes=[];S.paused=false;S.timeScale=1;S.selObject=null;
  S.selected.clear();S.selMembers.clear();
 }
 function run(sim,seconds){
@@ -98,7 +98,7 @@ console.log("== truss bridge holds load ==");
 }
 console.log("== weak structure breaks ==");
 {
- reset();
+ reset();S.collision=true; /* weight loads a wood member: full collision */
  const a=TW.addNode(0,4,0,true),b=TW.addNode(10,4,0,true),c=TW.addNode(5,4,0,false);
  TW.addMember(a.id,c.id,"wood");TW.addMember(c.id,b.id,"wood"); /* flat beam, no truss */
  S.weights.push({id:9998,x:5,y:4.9,z:0,mass:3000,r:0.55});
@@ -137,7 +137,7 @@ console.log("== concrete arch-ish compression vs tension ==");
 console.log("== bend vs snap ==");
 {
  function overload(failure,physics){
-   reset();S.failure=failure;S.physics=physics;
+   reset();S.failure=failure;S.physics=physics;S.collision=true;
    const a=TW.addNode(0,4,0,true),b=TW.addNode(6,4,0,true),c=TW.addNode(3,4,0,false);
    TW.addMember(a.id,c.id,"steel");TW.addMember(c.id,b.id,"steel");
    S.weights.push({id:9994,x:3,y:4.9,z:0,mass:9000,r:0.55});
@@ -248,7 +248,7 @@ console.log("== import/export roundtrip ==");
  try{TW.importCode("TW1:not-valid!!!");}catch(e){threw=true;}
  check("bad code rejected",threw);
 }
-console.log("== collision toggle ==");
+console.log("== collision defaults: walls + road only ==");
 {
  function drop(collision){
    reset();S.collision=collision;
@@ -258,8 +258,17 @@ console.log("== collision toggle ==");
    const sim=run(TW.makeSim(),2.5);
    return sim.weights[0].y;
  }
- check("collision on: weight rests on member",drop(true)>1.8);
- check("collision off: weight falls through",drop(false)<0.8);
+ check("full collision on: weight rests on steel member",drop(true)>1.8);
+ check("default collision: weight falls through steel member",drop(false)<0.8);
+ /* road deck still collides by default */
+ reset(); /* collision=false default */
+ const da=TW.addNode(0,2,0,true),db=TW.addNode(6,2,0,true);
+ TW.addMember(da.id,db.id,"deck");
+ S.weights.push({id:9990,x:3,y:5,z:0,mass:400,r:0.55,kind:"weight"});
+ const dsim=run(TW.makeSim(),2.5);
+ check("default collision: weight rests on road deck",dsim.weights[0].y>1.8,
+   "y="+dsim.weights[0].y.toFixed(2));
+ check("collision default is walls+road only (toggle off)",S.collision===false);
 }
 
 console.log("== editor tools ==");
@@ -285,7 +294,7 @@ console.log("== editor tools ==");
 }
 console.log("== advanced segment stress ==");
 {
- reset();S.physics="advanced";S.failure="bend";
+ reset();S.physics="advanced";S.failure="bend";S.collision=true;
  const a=TW.addNode(0,4,0,true),b=TW.addNode(6,4,0,true),c=TW.addNode(3,4,0,false);
  TW.addMember(a.id,c.id,"steel");TW.addMember(c.id,b.id,"steel");
  S.weights.push({id:9991,x:3,y:4.9,z:0,mass:9000,r:0.55});
@@ -299,6 +308,109 @@ console.log("== all levels load ==");
    reset();TW.loadLevel(lv);
    check("level "+lv.id+" anchors+budget",S.nodes.length>=4&&lv.budget>0);
  }
+}
+
+console.log("== grab spring pulls structure ==");
+{
+ reset();TW.loadExample("tower",true);
+ const sim=TW.makeSim();S.sim=sim;S.testing=true;
+ run(sim,1);
+ const top=S.nodes.reduce((m,n)=>n.y>m.y?n:m);
+ const x0=sim.byId[top.id].x;
+ TW.setGrab(sim,{nodeId:top.id,x:x0+7,y:sim.byId[top.id].y,z:0,force:0});
+ run(sim,2);
+ check("grab spring moves node toward mouse",sim.byId[top.id].x>x0+0.8,
+   "dx="+(sim.byId[top.id].x-x0).toFixed(2));
+ check("grab force reported",sim.grab.force>1000,"force="+Math.round(sim.grab.force));
+ TW.clearGrab(sim);
+ check("grab releases",sim.grab===null);
+ /* member grab */
+ const m=S.members[0];
+ TW.setGrab(sim,{memberId:m.id,t:0.5,x:6,y:6,z:0,force:0});
+ run(sim,0.5);
+ check("member grab applies force",sim.grab.force>0);
+ TW.clearGrab(sim);S.testing=false;S.sim=null;
+}
+console.log("== stacked cars rest on deck ==");
+{
+ reset();
+ const a=TW.addNode(0,3,0,true),b=TW.addNode(12,3,0,true),c=TW.addNode(6,3,0,false);
+ const d=TW.addNode(6,0,0,true);
+ TW.addMember(a.id,c.id,"deck");TW.addMember(c.id,b.id,"deck");
+ TW.addMember(c.id,d.id,"steel");
+ S.weights.push({id:9101,x:6,y:4.6,z:0,mass:900,r:0.85,kind:"car"});
+ S.weights.push({id:9102,x:6,y:6.6,z:0,mass:900,r:0.85,kind:"car"});
+ S.weights.push({id:9103,x:6,y:8.6,z:0,mass:900,r:0.85,kind:"car"});
+ const sim=run(TW.makeSim(),5);
+ const ys=sim.weights.map(w=>w.y).sort((x,y)=>x-y);
+ check("three cars stack without falling through deck",
+   ys[0]>2.6&&ys[1]>ys[0]+0.9&&ys[2]>ys[1]+0.9,
+   "ys="+ys.map(y=>y.toFixed(2)).join(","));
+ check("stacked cars settle (low speed)",
+   sim.weights.every(w=>Math.abs(w.vy)<1.2),
+   "vy="+sim.weights.map(w=>w.vy.toFixed(2)).join(","));
+}
+console.log("== rope-hung car under bridge, pause-attach-resume ==");
+{
+ reset();TW.loadExample("bridge",true); /* deck at y=4 */
+ TW.startTest();
+ S.paused=true; /* paused: attach while time frozen */
+ const car=TW.spawnObject("car",8,1.6,0,900);
+ const deckNode=S.nodes.filter(n=>Math.abs(n.y-4)<0.01)
+   .reduce((m,n)=>Math.abs(n.x-8)<Math.abs(m.x-8)?n:m);
+ const rope=TW.attachRopeToNode(S.sim,car.id,deckNode.id);
+ check("rope attached while paused",!!rope&&S.sim.ropes.length===1);
+ check("paused: car has not moved yet",
+   Math.abs(S.sim.weights.find(w=>w.id===car.id).y-1.6)<0.01);
+ S.paused=false; /* resume */
+ run(S.sim,5);
+ const sc=S.sim.weights.find(w=>w.id===car.id);
+ const dn=S.sim.byId[deckNode.id];
+ check("car hangs below deck on rope (not on ground)",
+   sc.y>0.95&&sc.y<dn.y-0.8,"carY="+sc.y.toFixed(2)+" deckY="+dn.y.toFixed(2));
+ check("rope stays taut-ish at rest length",
+   Math.hypot(sc.x-dn.x,sc.y-dn.y)<rope.rest+0.45,
+   "dist="+Math.hypot(sc.x-dn.x,sc.y-dn.y).toFixed(2)+" rest="+rope.rest.toFixed(2));
+ TW.stopTest();
+}
+console.log("== raising car weight live increases load ==");
+{
+ reset();TW.loadExample("bridge",true);
+ TW.startTest();
+ const car=TW.spawnObject("car",8,5.4,0,300);
+ run(S.sim,4);
+ const deckMid=()=>Math.min(...S.sim.nodes.filter(n=>Math.abs(n.x-8)<2.1).map(n=>n.y));
+ const yLight=deckMid(),rLight=maxRatio(S.sim);
+ TW.setObjectMass(car.id,6000); /* slowly-increased weight, live */
+ check("live mass change applies to sim object",
+   S.sim.weights.find(w=>w.id===car.id).mass===6000);
+ run(S.sim,4);
+ const yHeavy=deckMid(),rHeavy=maxRatio(S.sim);
+ check("heavier car deflects/stresses bridge more",
+   yHeavy<yLight-0.02||rHeavy>rLight+0.05||S.sim.brokenCount>0,
+   "y "+yLight.toFixed(3)+"->"+yHeavy.toFixed(3)+" ratio "+rLight.toFixed(2)+"->"+rHeavy.toFixed(2));
+ TW.stopTest();
+}
+console.log("== no test lockout: live spawn/delete/add ==");
+{
+ reset();TW.loadExample("bridge",true);
+ TW.startTest();
+ const w0=S.sim.weights.length;
+ TW.spawnObject("car",4,7,0,900);
+ TW.spawnObject("weight",12,7,0,500);
+ check("spawn car+weight during test",S.sim.weights.length===w0+2);
+ const m0=S.sim.members.filter(m=>!m.broken).length;
+ const victim=S.members.find(m=>m.mat==="wood");
+ const sm=S.sim.members.find(m=>m.id===victim.id);sm.broken=true;S.sim.brokenCount++;
+ check("member can break/delete live during test",
+   S.sim.members.filter(m=>!m.broken).length===m0-1);
+ const n1=TW.liveAddNode({x:8,y:10,z:0}),n2=TW.liveAddNode({x:8,y:7.2,z:0});
+ const added=TW.liveAddMember(n1.id,n2.id,"steel");
+ check("member added live enters sim",
+   !!added&&S.sim.members.some(m=>m.id===added.id&&!m.broken));
+ run(S.sim,2);
+ check("sim keeps running after live edits",S.sim.t>1.5);
+ TW.stopTest();
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

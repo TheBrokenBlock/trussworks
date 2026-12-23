@@ -40,6 +40,10 @@ canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-acti
 #hud{position:absolute;top:8px;left:8px;background:rgba(16,21,29,.82);border:1px solid var(--line);border-radius:10px;padding:8px 11px;font-size:13px;line-height:1.5;pointer-events:none;max-width:min(78vw,340px)}
 #hud b{color:var(--accent)}
 #msg{position:absolute;bottom:12px;left:50%;transform:translateX(-50%);background:rgba(16,21,29,.9);border:1px solid var(--accent);color:var(--text);border-radius:10px;padding:9px 16px;font-size:14px;display:none;z-index:25;text-align:center;max-width:92vw}
+#testBar{position:absolute;top:8px;right:8px;background:rgba(16,21,29,.88);border:1px solid var(--line);border-radius:10px;padding:8px 10px;font-size:13px;display:none;z-index:24;max-width:min(86vw,360px)}
+#testBar.show{display:block}
+#testBar .row{display:flex;gap:5px;align-items:center;flex-wrap:wrap;margin-top:5px}
+#testBar button{padding:5px 8px;min-height:32px;font-size:13px}
 #hint{position:absolute;bottom:10px;left:10px;background:rgba(16,21,29,.75);border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:12px;color:var(--muted);pointer-events:none;max-width:70vw}
 .modal{position:fixed;inset:0;background:rgba(5,8,12,.72);display:none;align-items:center;justify-content:center;z-index:60;padding:14px}
 .modal.show{display:flex}
@@ -84,6 +88,8 @@ textarea{width:100%;background:#0c1118;color:var(--text);border:1px solid var(--
  </div>
  <button id="testBtn" class="on blue">▶ Test</button>
  <button id="resetBtn" title="Reset simulation">↺</button>
+ <button id="pauseBtn" title="Pause / resume time (Space in test)" style="display:none">⏸ Pause</button>
+ <button id="speedBtn" title="Simulation speed" style="display:none">1×</button>
  <div class="spacer"></div>
  <button id="undoBtn" title="Undo (Ctrl+Z)">↩</button>
  <button id="redoBtn" title="Redo (Ctrl+Y)">↪</button>
@@ -97,6 +103,7 @@ textarea{width:100%;background:#0c1118;color:var(--text);border:1px solid var(--
  <div id="stage">
   <canvas id="cv"></canvas>
   <div id="hud"></div>
+  <div id="testBar"></div>
   <div id="hint"></div>
   <div id="msg"></div>
  </div>
@@ -241,11 +248,12 @@ const LEVELS=[
 let nextId=1;
 const S={
  dim:2, mode:"sandbox", level:null,
- nodes:[], members:[], weights:[],
+ nodes:[], members:[], weights:[], ropes:[],
  tool:"member", material:"wood",
  advanced:false, physics:"simple", fatigue:false, failure:"snap",
  stressView:true, grid:true, snap:true, gridSize:1, symmetry:false, symX:0,
- wind:0, gust:false, collision:true, weightMass:400,
+ wind:0, gust:false, collision:false, weightMass:400, carMass:900,
+ paused:false, timeScale:1, selObject:null,
  steel:"carbon", section:"hollowSquare", dia:null,
  layerZ:0, repeatCount:4, repeatH:3,
  cam:{x:6,y:4,scale:34,yaw:-0.6,pitch:0.42,dist:34,tx:6,ty:3,tz:0},
@@ -306,11 +314,92 @@ function makeSim(){
  });
  nodes.forEach(n=>{n.invMass=n.pinned?0:1/Math.max(2,n.mass)});
  const weights=S.weights.map(w=>({id:w.id,x:w.x,y:w.y,z:w.z||0,vx:0,vy:0,vz:0,
-   mass:w.mass,r:w.r||0.55,vehicle:!!w.vehicle,grounded:false}));
+   mass:w.mass,r:w.r||(w.kind==="car"?0.85:0.55),kind:w.kind||"weight",
+   vehicle:!!w.vehicle,grounded:false}));
  if(S.level&&S.level.kind==="bridge"){
-   weights.push({id:-99,x:-7,y:1.0,z:0,vx:0,vy:0,vz:0,mass:S.level.vehicle,r:0.85,vehicle:true,grounded:false});
+   weights.push({id:-99,x:-7,y:1.0,z:0,vx:0,vy:0,vz:0,mass:S.level.vehicle,r:0.85,kind:"car",vehicle:true,grounded:false});
  }
- return{nodes,byId,members,weights,t:0,failed:false,vehicleDone:false,brokenCount:0};
+ const ropes=(S.ropes||[]).map(r=>({id:r.id,objId:r.objId,nodeId:r.nodeId,rest:r.rest}));
+ return{nodes,byId,members,weights,ropes,grab:null,t:0,failed:false,vehicleDone:false,brokenCount:0};
+}
+/* ---- live test abuse: grab spring, ropes to objects, spawning ---- */
+function spawnObject(kind,x,y,z,mass){
+ const o={id:nextId++,x,y:Math.max(y,0.6),z:z||0,mass:mass||(kind==="car"?S.carMass:S.weightMass),
+   r:kind==="car"?0.85:0.55,kind};
+ S.weights.push(o);
+ if(S.testing&&S.sim)S.sim.weights.push({id:o.id,x:o.x,y:o.y,z:o.z,vx:0,vy:0,vz:0,
+   mass:o.mass,r:o.r,kind,vehicle:false,grounded:false});
+ S.selObject=o.id;
+ return o;
+}
+function setObjectMass(id,mass){
+ mass=clamp(Math.round(mass),10,30000);
+ const o=S.weights.find(w=>w.id===id); if(o)o.mass=mass;
+ if(S.sim){const so=S.sim.weights.find(w=>w.id===id); if(so)so.mass=mass;}
+ return mass;
+}
+function attachRopeToNode(sim,objId,nodeId,rest){
+ const obj=sim.weights.find(w=>w.id===objId),node=sim.byId[nodeId];
+ if(!obj||!node)return null;
+ const r={id:nextId++,objId,nodeId,rest:rest||Math.max(0.4,dist3(obj,node))};
+ sim.ropes.push(r);
+ /* persist in build state too, so reset keeps the hanging car */
+ if(!S.ropes.some(x=>x.objId===objId&&x.nodeId===nodeId))
+   S.ropes.push({id:r.id,objId,nodeId,rest:r.rest});
+ return r;
+}
+function setGrab(sim,grab){sim.grab=grab;return grab;}
+function clearGrab(sim){if(sim)sim.grab=null;}
+function grabPoint(sim){
+ const g=sim&&sim.grab; if(!g)return null;
+ if(g.objId!==undefined){const o=sim.weights.find(w=>w.id===g.objId);return o?{x:o.x,y:o.y,z:o.z}:null;}
+ if(g.memberId!==undefined){
+   const m=sim.members.find(x=>x.id===g.memberId); if(!m)return null;
+   const a=sim.byId[m.a],b=sim.byId[m.b],t=g.t||0.5;
+   return{x:lerp(a.x,b.x,t),y:lerp(a.y,b.y,t),z:lerp(a.z,b.z,t)};
+ }
+ const n=sim.byId[g.nodeId]; return n?{x:n.x,y:n.y,z:n.z}:null;
+}
+function applyGrab(sim,h){
+ const g=sim.grab; if(!g)return;
+ const pt=grabPoint(sim); if(!pt){g.force=0;return;}
+ const dx=g.x-pt.x,dy=g.y-pt.y,dz=(g.z||0)-(pt.z||0);
+ const dist=Math.hypot(dx,dy,dz);
+ /* spring-vector to mouse: pull grows with drag distance, capped */
+ const K=26000,C=1400;
+ let fx=K*dx,fy=K*dy,fz=K*dz;
+ const fmag=Math.hypot(fx,fy,fz),cap=260000;
+ if(fmag>cap){fx*=cap/fmag;fy*=cap/fmag;fz*=cap/fmag;}
+ g.force=Math.min(fmag,cap);g.dist=dist;
+ const pushNode=(n,share)=>{
+   if(!n||n.pinned)return;
+   const f=share*h*h/Math.max(2,n.mass);
+   n.x+=(fx-C*n.vx)*f;n.y+=(fy-C*n.vy)*f;n.z+=(fz-C*n.vz)*f;
+ };
+ if(g.objId!==undefined){
+   const o=sim.weights.find(w=>w.id===g.objId);
+   if(o){o.vx+=(fx-C*o.vx)/o.mass*h;o.vy+=(fy-C*o.vy)/o.mass*h;o.vz=((o.vz||0)+(fz-C*(o.vz||0))/o.mass*h);}
+ }else if(g.memberId!==undefined){
+   const m=sim.members.find(x=>x.id===g.memberId);
+   if(m){pushNode(sim.byId[m.a],1-(g.t||0.5));pushNode(sim.byId[m.b],g.t||0.5);}
+ }else pushNode(sim.byId[g.nodeId],1);
+}
+function applyRopes(sim,h){
+ for(const r of sim.ropes){
+   const o=sim.weights.find(w=>w.id===r.objId),n=sim.byId[r.nodeId];
+   if(!o||!n)continue;
+   let dx=o.x-n.x,dy=o.y-n.y,dz=o.z-n.z;
+   const d=Math.hypot(dx,dy,dz)||1e-9;
+   if(d<=r.rest)continue; /* rope only pulls, never pushes */
+   dx/=d;dy/=d;dz/=d;
+   const stretch=d-r.rest;
+   const relV=(o.vx-n.vx)*dx+(o.vy-n.vy)*dy+((o.vz||0)-n.vz)*dz;
+   const F=Math.max(0,90000*stretch+900*relV);
+   o.vx-=dx*F/o.mass*h;o.vy-=dy*F/o.mass*h;o.vz=(o.vz||0)-dz*F/o.mass*h;
+   if(!n.pinned){const f=F*h*h/Math.max(2,n.mass);
+     n.x+=dx*f;n.y+=dy*f;n.z+=dz*f;}
+   r.force=F;
+ }
 }
 function simStep(sim,dt,opts){
  opts=opts||{};
@@ -341,9 +430,12 @@ function simStep(sim,dt,opts){
   for(const w of sim.weights){
    w.vy-=9.81*Math.min(1,sim.t/0.7)*h;
    if(w.vehicle&&w.grounded)w.vx=lerp(w.vx,3.2,0.06);
+   else if(w.grounded){const fr=Math.exp(-7*h);w.vx*=fr;w.vz=(w.vz||0)*fr;}
    w.x+=w.vx*h;w.y+=w.vy*h;w.z+=(w.vz||0)*h;
    if(S.dim===2)w.z=0;
   }
+  applyGrab(sim,h);
+  applyRopes(sim,h);
   for(const m of sim.members)m.lambda=0;
   const iters=advanced?2:1;
   for(let it=0;it<iters;it++){
@@ -377,7 +469,6 @@ function simStep(sim,dt,opts){
     w.grounded=false;
     const gh=terrainHeight(w.x)+w.r;
     if(w.y<gh){w.y=gh;if(w.vy<0)w.vy=0;w.grounded=true;w.vx*=w.vehicle?1:0.94;}
-    if(!collision)continue;
     const contact=(cx,cy,cz,nodeA,nodeB,t)=>{
       let nx=w.x-cx,ny=w.y-cy,nz=w.z-cz;
       const d=Math.hypot(nx,ny,nz),minD=w.r+0.12;
@@ -386,25 +477,60 @@ function simStep(sim,dt,opts){
       if(w.vehicle&&ny<0.3)return; /* wheels roll over joints/ends */
       const pen=minD-d;
       const vn=w.vx*nx+w.vy*ny+(w.vz||0)*nz;
-      const kC=clamp(34*w.mass,22000,420000);
-      const dampC=Math.min(90000,2*Math.sqrt(kC*w.mass)*0.85);
-      const F=clamp(pen*kC-vn*dampC,0,420000);
+      const kC=clamp(15*w.mass,11000,190000);
+      const dampC=Math.min(26000,2*Math.sqrt(kC*w.mass)*0.32);
+      const F=clamp(pen*kC-vn*dampC,0,Math.max(36000,9*w.mass*9.81));
       w.vx+=nx*F/w.mass*h;w.vy+=ny*F/w.mass*h;w.vz=(w.vz||0)+nz*F/w.mass*h;
+      /* positional de-penetration so fast drops don't tunnel through deck */
+      w.x+=nx*pen*0.4;w.y+=ny*pen*0.4;w.z+=nz*pen*0.4;
       /* XPBD: external force = positional displacement F*h^2/m
          (velocity impulses would be overwritten by velocity recompute) */
       if(nodeA&&!nodeA.pinned){const f=F*(1-t)*h*h/Math.max(2,nodeA.mass);
         nodeA.x-=nx*f;nodeA.y-=ny*f;nodeA.z-=nz*f;}
       if(nodeB&&!nodeB.pinned){const f=F*t*h*h/Math.max(2,nodeB.mass);
         nodeB.x-=nx*f;nodeB.y-=ny*f;nodeB.z-=nz*f;}
-      if(ny>0.35)w.grounded=true;
+      if(ny>0.35){w.grounded=true;if(w.vy<0)w.vy*=Math.exp(-16*h);}
     };
     for(const m of sim.members){
      if(m.broken)continue;
+     /* Default (Cayden 2026-12-22): only walls/terrain + road deck collide.
+        Full-collision toggle makes every member solid. */
+     if(!collision&&m.mat!=="deck")continue;
      const a=sim.byId[m.a],b=sim.byId[m.b];
      const abx=b.x-a.x,aby=b.y-a.y,abz=b.z-a.z;
      const t=clamp(((w.x-a.x)*abx+(w.y-a.y)*aby+(w.z-a.z)*abz)/Math.max(1e-9,abx*abx+aby*aby+abz*abz),0,1);
      contact(a.x+abx*t,a.y+aby*t,a.z+abz*t,a,b,t);
     }
+   }
+   /* test objects stack on each other (cars on cars, weights on cars) */
+   for(let i=0;i<sim.weights.length;i++)for(let j=i+1;j<sim.weights.length;j++){
+     const A=sim.weights[i],B=sim.weights[j];
+     let dx=B.x-A.x,dy=B.y-A.y,dz=B.z-A.z;
+     const d=Math.hypot(dx,dy,dz),minD=(A.r+B.r)*0.92;
+     if(d>=minD||d<1e-9)continue;
+     dx/=d;dy/=d;dz/=d;
+     const pen=minD-d,invA=1/A.mass,invB=1/B.mass,inv=invA+invB;
+     if(Math.abs(dy)>Math.abs(dx)*0.65){
+       /* mostly-vertical stack: cars are boxy, resolve vertically + friction
+          so a stack stays a stack instead of squirting sideways */
+       const top=dy>0?B:A,bot=dy>0?A:B;
+       const targetY=bot.y+minD*0.94;
+       if(top.y<targetY)top.y+=(targetY-top.y)*0.55;
+       if(top.vy<bot.vy)top.vy=bot.vy;
+       const fr=Math.exp(-9*h);
+       top.vx=lerp(top.vx,bot.vx,1-fr);
+       top.grounded=true;
+       continue;
+     }
+     A.x-=dx*pen*(invA/inv);A.y-=dy*pen*(invA/inv);A.z-=dz*pen*(invA/inv);
+     B.x+=dx*pen*(invB/inv);B.y+=dy*pen*(invB/inv);B.z+=dz*pen*(invB/inv);
+     const relV=(B.vx-A.vx)*dx+(B.vy-A.vy)*dy+((B.vz||0)-(A.vz||0))*dz;
+     if(relV<0){
+       const imp=-relV/inv*0.92;
+       A.vx-=dx*imp*invA;A.vy-=dy*imp*invA;A.vz=(A.vz||0)-dz*imp*invA;
+       B.vx+=dx*imp*invB;B.vy+=dy*imp*invB;B.vz=(B.vz||0)+dz*imp*invB;
+     }
+     if(dy>0.35)B.grounded=true; if(dy<-0.35)A.grounded=true;
    }
   }
   for(const n of sim.nodes){
@@ -620,23 +746,54 @@ function draw(){
      ctx.strokeStyle="#10151d";ctx.lineWidth=1.4;ctx.stroke();
    }
  }
- /* weights / vehicle */
- const weights=sim?sim.weights:S.weights.map(w=>({...w,vehicle:false}));
+ /* ropes tying objects to nodes (e.g. car hanging under a bridge) */
+ const ropeList=sim?sim.ropes:(S.ropes||[]);
+ for(const r of ropeList){
+   const o=(sim?sim.weights:S.weights).find(w=>w.id===r.objId);
+   const n=sim?sim.byId[r.nodeId]:nodeById(r.nodeId);
+   if(!o||!n)continue;
+   const a=project(o),b=project(n);
+   ctx.strokeStyle="#d9c27a";ctx.lineWidth=2.6;
+   ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke();
+ }
+ /* weights / cars / vehicle */
+ const weights=sim?sim.weights:S.weights;
+ const carColors=["#ffb340","#4fc3f7","#ff6b5e","#69d97a","#c792ea","#ffd23f"];
  for(const w of weights){
-   const s=project(w),r=w.r*s.scale;
-   if(w.vehicle){
-     ctx.fillStyle="#ffb340";
+   const s=project(w),r=(w.r||0.55)*s.scale;
+   if(w.vehicle||w.kind==="car"){
+     ctx.fillStyle=w.vehicle?"#ffb340":carColors[Math.abs(w.id)%carColors.length];
      roundRect(s.x-r,s.y-r*0.72,r*2,r*1.05,5);ctx.fill();
+     if(S.selObject===w.id){ctx.strokeStyle="#fff";ctx.lineWidth=2.4;ctx.stroke();}
      ctx.fillStyle="#26344a";roundRect(s.x-r*0.45,s.y-r*1.12,r*0.95,r*0.55,4);ctx.fill();
      ctx.fillStyle="#141a24";
      ctx.beginPath();ctx.arc(s.x-r*0.55,s.y+r*0.36,r*0.3,0,7);ctx.arc(s.x+r*0.55,s.y+r*0.36,r*0.3,0,7);ctx.fill();
+     ctx.fillStyle="#e8eef6";ctx.font=`bold ${Math.max(10,r*0.42)}px system-ui`;
+     ctx.textAlign="center";ctx.textBaseline="middle";
+     ctx.fillText(w.mass>=1000?(w.mass/1000).toFixed(w.mass%1000?1:0)+"t":w.mass+"kg",s.x,s.y-r*1.45);
    }else{
      ctx.fillStyle="#8d99ae";roundRect(s.x-r,s.y-r,r*2,r*2,5);ctx.fill();
-     ctx.strokeStyle="#e8eef6";ctx.lineWidth=1.5;ctx.stroke();
+     ctx.strokeStyle=S.selObject===w.id?"#fff":"#e8eef6";ctx.lineWidth=S.selObject===w.id?2.4:1.5;ctx.stroke();
      ctx.fillStyle="#10151d";ctx.font=`bold ${Math.max(10,r*0.62)}px system-ui`;
      ctx.textAlign="center";ctx.textBaseline="middle";
      ctx.fillText(w.mass>=1000?(w.mass/1000)+"t":w.mass+"",s.x,s.y+1);
    }
+ }
+ /* grab spring-vector to mouse */
+ if(sim&&sim.grab){
+   const pt=grabPoint(sim);
+   if(pt){
+     const a=project(pt),b=project(sim.grab);
+     ctx.strokeStyle="#ff8c2e";ctx.lineWidth=3;ctx.setLineDash([7,5]);
+     ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke();ctx.setLineDash([]);
+     ctx.fillStyle="#ff8c2e";ctx.beginPath();ctx.arc(b.x,b.y,6,0,7);ctx.fill();
+     ctx.font="bold 13px system-ui";ctx.textAlign="center";
+     ctx.fillText(((sim.grab.force||0)/1000).toFixed(1)+" kN",(a.x+b.x)/2,(a.y+b.y)/2-10);
+   }
+ }
+ if(S.testing&&S.paused){
+   ctx.fillStyle="rgba(255,179,64,.95)";ctx.font="bold 20px system-ui";ctx.textAlign="center";
+   ctx.fillText("⏸ PAUSED — attach ropes, stack cars, then resume",VW/2,34);
  }
  if(S.testing&&S.wind)drawWind();
  updateHUD();
@@ -728,7 +885,7 @@ function updateHUD(){
    lines.push(`${S.nodes.length} nodes · ${S.members.length} members · height ${structureHeight().toFixed(1)} m`);
  }
  if(S.testing&&S.sim){
-   lines.push(`⏱ ${S.sim.t.toFixed(1)} s · broken: ${S.sim.brokenCount}`);
+   lines.push(`⏱ ${S.sim.t.toFixed(1)} s${S.paused?" · ⏸ paused":""}${S.timeScale!==1?" · "+S.timeScale+"×":""} · broken: ${S.sim.brokenCount}`);
    if(S.stressView)lines.push(`<span class="legend">stress <span class="grad"></span> safe→fail</span>`);
  }
  if(S.advanced)lines.push(`${S.physics} physics · ${S.failure} failure${S.fatigue?" · fatigue on":""}`);
@@ -739,11 +896,11 @@ function updateHUD(){
 /* ---------------- Editor ---------------- */
 let drag=null, clipboard=null, undoStack=[], redoStack=[];
 function snapshot(){
- return JSON.stringify({nodes:S.nodes,members:S.members,weights:S.weights,nextId,dim:S.dim});
+ return JSON.stringify({nodes:S.nodes,members:S.members,weights:S.weights,ropes:S.ropes,nextId,dim:S.dim});
 }
 function restore(json){
  const d=JSON.parse(json);
- S.nodes=d.nodes;S.members=d.members;S.weights=d.weights||[];nextId=d.nextId||nextId;
+ S.nodes=d.nodes;S.members=d.members;S.weights=d.weights||[];S.ropes=d.ropes||[];nextId=d.nextId||nextId;
  if(d.dim)S.dim=d.dim;
  S.selected.clear();S.selMembers.clear();
  stopTest();
@@ -766,15 +923,74 @@ function pickNode(sx,sy,maxPx){
  return best;
 }
 function pickMember(sx,sy){
- let best=null,bd=16;
+ let best=null,bd=20;
  for(const m of S.members){
-   const a=project(nodeById(m.a)),b=project(nodeById(m.b));
+   const na=S.testing&&S.sim?S.sim.byId[m.a]:nodeById(m.a);
+   const nb=S.testing&&S.sim?S.sim.byId[m.b]:nodeById(m.b);
+   if(!na||!nb)continue;
+   const a=project(na),b=project(nb);
    const abx=b.x-a.x,aby=b.y-a.y;
    const t=clamp(((sx-a.x)*abx+(sy-a.y)*aby)/Math.max(1,abx*abx+aby*aby),0,1);
    const d=Math.hypot(sx-(a.x+abx*t),sy-(a.y+aby*t));
-   if(d<bd){bd=d;best=m;}
+   if(d<bd){bd=d;best=m;best._pickT=t;}
  }
  return best;
+}
+function pickObject(sx,sy){
+ const objs=S.testing&&S.sim?S.sim.weights:S.weights;
+ let best=null,bd=44;
+ for(const o of objs){
+   const s=project(o),d=Math.hypot(s.x-sx,s.y-sy);
+   if(d<bd){bd=d;best=o;}
+ }
+ return best;
+}
+/* add a node/member to build state AND the running sim (no test lockout) */
+function liveAddNode(w){
+ const n=findOrCreateNode(w);
+ if(S.testing&&S.sim&&!S.sim.byId[n.id]){
+   const sn={id:n.id,x:n.x,y:n.y,z:n.z,px:n.x,py:n.y,pz:n.z,vx:0,vy:0,vz:0,
+     pinned:n.pinned,mass:6,invMass:n.pinned?0:1/6};
+   S.sim.nodes.push(sn);S.sim.byId[n.id]=sn;
+ }
+ return n;
+}
+function liveAddMember(aId,bId,mat){
+ const m=addMember(aId,bId,mat);
+ if(m&&S.testing&&S.sim){
+   const na=S.sim.byId[aId],nb=S.sim.byId[bId];
+   if(na&&nb)S.sim.members.push({id:m.id,a:aId,b:bId,mat:m.mat,props:memberProps(m),
+     rest:dist3(na,nb),lambda:0,force:0,ratio:0,ratioSmooth:0,broken:false,bendDamage:0,
+     fatigueDamage:0,plastic:0,stiffMul:1,segStress:[0,0,0],peakRatio:0,lastExtremum:0,
+     trend:0,prevSigned:0,ghost:0});
+ }
+ return m;
+}
+function deleteLiveAt(sx,sy){
+ const o=pickObject(sx,sy);
+ if(o&&!o.vehicle){
+   S.weights=S.weights.filter(w=>w.id!==o.id);
+   S.ropes=S.ropes.filter(r=>r.objId!==o.id);
+   if(S.sim){S.sim.weights=S.sim.weights.filter(w=>w.id!==o.id);
+     S.sim.ropes=S.sim.ropes.filter(r=>r.objId!==o.id);}
+   toast("Removed "+(o.kind==="car"?"car":"weight"));return true;
+ }
+ const m=pickMember(sx,sy);
+ if(m){
+   S.members=S.members.filter(x=>x.id!==m.id);
+   if(S.sim){const sm=S.sim.members.find(x=>x.id===m.id);
+     if(sm&&!sm.broken){sm.broken=true;S.sim.brokenCount++;}}
+   toast("Member deleted live 💥");return true;
+ }
+ const n=pickNode(sx,sy);
+ if(n&&!n.pinned){
+   const dead=S.members.filter(x=>x.a===n.id||x.b===n.id).map(x=>x.id);
+   S.members=S.members.filter(x=>x.a!==n.id&&x.b!==n.id);
+   S.nodes=S.nodes.filter(x=>x.id!==n.id);
+   if(S.sim)for(const sm of S.sim.members)if(dead.includes(sm.id)&&!sm.broken){sm.broken=true;S.sim.brokenCount++;}
+   toast("Node + its members deleted live");return true;
+ }
+ return false;
 }
 function mirrorNode(n){
  if(!S.symmetry)return null;
@@ -828,14 +1044,49 @@ cv.addEventListener("pointerdown",e=>{
    drag={type:"pan",sx,sy,cam:{...S.cam}};
    return;
  }
+ /* ---- give it hell: test tools work live AND paused, no lockout ---- */
+ if(S.tool==="grab"){
+   if(!S.testing){startTest();toast("Test running — grab anything and pull!");}
+   const o=pickObject(sx,sy),n=pickNode(sx,sy,40),m=n?null:pickMember(sx,sy);
+   if(o){S.selObject=o.id;setGrab(S.sim,{objId:o.id,x:w.x,y:w.y,z:w.z||0,force:0});}
+   else if(n)setGrab(S.sim,{nodeId:n.id,x:w.x,y:w.y,z:w.z||0,force:0});
+   else if(m)setGrab(S.sim,{memberId:m.id,t:m._pickT||0.5,x:w.x,y:w.y,z:w.z||0,force:0});
+   else toast("Grab a node, member, car or weight");
+   drag={type:"grab"};refreshUI();return;
+ }
+ if(S.tool==="car"||S.tool==="weight"){
+   const kind=S.tool;
+   const o=spawnObject(kind,w.x,Math.max(w.y,1),w.z||0);
+   toast(kind==="car"?`🚗 Car dropped: ${o.mass} kg — stack more, or raise its weight below`
+                     :`Dropped ${o.mass} kg weight`);
+   refreshUI();return;
+ }
+ if(S.tool==="rope"){
+   const o=pickObject(sx,sy),n=pickNode(sx,sy,40);
+   if(o)drag={type:"ropeObj",obj:o,preview:[o,w]};
+   else if(n)drag={type:"ropeAnchor",node:n,preview:[S.testing&&S.sim?S.sim.byId[n.id]:n,w]};
+   else toast("Drag from a car/weight to a node to hang it, or node → anchor point");
+   return;
+ }
  if(S.testing){
-   if(S.tool==="weight"){pushUndo();S.weights.push({id:nextId++,x:w.x,y:Math.max(w.y,1),z:w.z||0,mass:S.weightMass,r:0.55});
-     S.sim.weights.push({id:nextId,x:w.x,y:Math.max(w.y,1),z:w.z||0,vx:0,vy:0,vz:0,mass:S.weightMass,r:0.55,vehicle:false,grounded:false});
-     toast(`Dropped ${S.weightMass} kg weight`);return;}
-   if(S.tool==="rope"){
-     const n=pickNode(sx,sy,34);
-     if(n){drag={type:"testRope",node:n,preview:[S.sim.byId[n.id],w]};}
+   if(S.tool==="delete"){pushUndo();deleteLiveAt(sx,sy);refreshUI();return;}
+   if(S.tool==="member"||S.tool==="deck"){
+     const mat=S.tool==="deck"?"deck":S.material;
+     const start=pickNode(sx,sy,34)||liveAddNode(w);
+     drag={type:"liveMember",start,mat,preview:[S.sim.byId[start.id]||start,w]};
      return;
+   }
+   if(S.tool==="node"){liveAddNode(w);refreshUI();return;}
+   if(S.tool==="anchor"){
+     const n=pickNode(sx,sy,40);
+     if(n){n.pinned=!n.pinned;const sn=S.sim.byId[n.id];
+       if(sn){sn.pinned=n.pinned;sn.invMass=n.pinned?0:1/Math.max(2,sn.mass);}
+       toast(n.pinned?"Anchored live":"Anchor removed live");}
+     refreshUI();return;
+   }
+   if(S.tool==="select"){
+     const o=pickObject(sx,sy);
+     if(o){S.selObject=o.id;toast(`Selected ${o.kind==="car"?"car":"weight"}: ${o.mass} kg — adjust below`);refreshUI();return;}
    }
    drag={type:"pan",sx,sy,cam:{...S.cam}};
    return;
@@ -876,13 +1127,6 @@ cv.addEventListener("pointerdown",e=>{
    const n=pickNode(sx,sy,34)||findOrCreateNode(w);
    n.pinned=!n.pinned;
    toast(n.pinned?"Node anchored (pinned)":"Anchor removed");
- }else if(S.tool==="weight"){
-   S.weights.push({id:nextId++,x:w.x,y:Math.max(w.y,1),z:w.z||0,mass:S.weightMass,r:0.55});
-   toast(`Weight placed: ${S.weightMass} kg — it drops when you test`);
- }else if(S.tool==="rope"){
-   const n=pickNode(sx,sy,34);
-   if(n)drag={type:"ropeAnchor",node:n,preview:[n,w]};
-   else toast("Tap a node first, then drag to where the rope anchors");
  }
  refreshUI();
 });
@@ -932,8 +1176,16 @@ cv.addEventListener("pointermove",e=>{
    syncRepeats();
  }else if(drag.type==="box"){
    drag.preview=[{x:0,y:0}];drag.ex=sx;drag.ey=sy;
- }else if(drag.type==="ropeAnchor"||drag.type==="testRope"){
-   drag.preview=[drag.type==="testRope"?S.sim.byId[drag.node.id]:drag.node,w];
+ }else if(drag.type==="grab"){
+   if(S.sim&&S.sim.grab){
+     const gw=S.dim===2?unproject2(sx,sy):unproject3(sx,sy);
+     S.sim.grab.x=gw.x;S.sim.grab.y=gw.y;S.sim.grab.z=gw.z||0;
+   }
+ }else if(drag.type==="ropeAnchor"||drag.type==="ropeObj"||drag.type==="liveMember"){
+   const from=drag.type==="ropeObj"?drag.obj
+     :(S.testing&&S.sim&&drag.node?S.sim.byId[drag.node.id]
+     :drag.start&&S.sim?S.sim.byId[drag.start.id]||drag.start:drag.node||drag.start);
+   drag.preview=[from,w];
    drag.end=w;
  }
 });
@@ -964,21 +1216,33 @@ cv.addEventListener("pointerup",e=>{
    const x0=Math.min(d.sx,sx),x1=Math.max(d.sx,sx),y0=Math.min(d.sy,sy),y1=Math.max(d.sy,sy);
    S.selected=new Set(S.nodes.filter(n=>{const p=project(n);return p.x>=x0&&p.x<=x1&&p.y>=y0&&p.y<=y1}).map(n=>n.id));
    if(S.selected.size)toast(`${S.selected.size} nodes selected — copy, repeat floors, or drag to move`);
+ }else if(d.type==="grab"){
+   clearGrab(S.sim);
+ }else if(d.type==="liveMember"){
+   const end=pickNode(sx,sy,34)||liveAddNode(w);
+   if(end.id!==d.start.id)liveAddMember(d.start.id,end.id,d.mat);
+ }else if(d.type==="ropeObj"){
+   const n=pickNode(sx,sy,44);
+   if(n){
+     if(!S.testing)startTest();
+     /* if sim object missing (placed pre-test ids match, so it exists) */
+     attachRopeToNode(S.sim,d.obj.id,n.id);
+     toast(S.paused?"🪢 Car roped to node — resume to watch it hang":"🪢 Roped! Watch it hang/swing");
+   }else toast("Drag the rope onto a node of the structure");
  }else if(d.type==="ropeAnchor"){
-   const anchor=addNode(w.x,Math.max(w.y,terrainHeight(w.x)),w.z||0,true);
-   const old=S.material;S.material="rope";
-   if(checkLen(d.node,anchor,"rope"))addMember(d.node.id,anchor.id,"rope");
-   S.material=old;
- }else if(d.type==="testRope"&&S.sim){
-   const anchor={id:nextId++,x:w.x,y:Math.max(w.y,0),z:w.z||0,px:w.x,py:w.y,pz:w.z||0,
-     vx:0,vy:0,vz:0,pinned:true,mass:1e9,invMass:0};
-   S.sim.nodes.push(anchor);S.sim.byId[anchor.id]=anchor;
-   const p=memberProps({mat:"rope"});
-   S.sim.members.push({id:nextId++,a:d.node.id,b:anchor.id,mat:"rope",props:p,
-     rest:dist3(S.sim.byId[d.node.id],anchor),lambda:0,force:0,ratio:0,ratioSmooth:0,broken:false,
-     bendDamage:0,fatigueDamage:0,plastic:0,stiffMul:1,ratioSmooth:0,segStress:[0,0,0],peakRatio:0,
-     lastExtremum:0,trend:0,prevSigned:0,ghost:0});
-   toast("Rope attached");
+   const o=pickObject(sx,sy);
+   if(o&&!o.vehicle){
+     if(!S.testing)startTest();
+     attachRopeToNode(S.sim,o.id,d.node.id);
+     toast("🪢 Roped to node");
+   }else{
+     const anchor=addNode(w.x,Math.max(w.y,terrainHeight(w.x)),w.z||0,true);
+     if(S.testing&&S.sim)liveAddNode(anchor);
+     const old=S.material;S.material="rope";
+     if(checkLen(d.node,anchor,"rope"))liveAddMember(d.node.id,anchor.id,"rope");
+     S.material=old;
+     toast("Rope anchored");
+   }
  }
  refreshUI();
 });
@@ -1089,7 +1353,10 @@ const TOOLS=[
  ["delete","🗑 Delete"],["anchor","⚓ Anchor"],["pan","✋ Pan / orbit"]
 ];
 const ADV_TOOLS=[
- ["line","📏 Line fill"],["parabola","🌉 Parabola"],["weight","🏋 Weight"],["rope","🪢 Rope"]
+ ["line","📏 Line fill"],["parabola","🌉 Parabola"]
+];
+const HELL_TOOLS=[
+ ["grab","🖐 Grab & pull"],["car","🚗 Car"],["weight","🏋 Weight"],["rope","🪢 Rope"]
 ];
 function buildTools(){
  const nav=$("#tools");
@@ -1101,6 +1368,9 @@ function buildTools(){
  }
  h+=`<h4>Tools</h4>`;
  for(const[k,label]of TOOLS)
+   h+=`<button data-tool="${k}" class="${S.tool===k?"on":""}">${label}</button>`;
+ h+=`<h4>Give it hell</h4>`;
+ for(const[k,label]of HELL_TOOLS)
    h+=`<button data-tool="${k}" class="${S.tool===k?"on":""}">${label}</button>`;
  if(S.advanced||S.unlocked.advTools){
    h+=`<h4>More tools</h4>`;
@@ -1114,11 +1384,10 @@ function buildTools(){
  }
  nav.innerHTML=h;
  nav.querySelectorAll("[data-mat]").forEach(b=>b.onclick=()=>{
-   S.material=b.dataset.mat;S.tool="member";stopTest();refreshUI();
+   S.material=b.dataset.mat;S.tool="member";refreshUI();
  });
  nav.querySelectorAll("[data-tool]").forEach(b=>b.onclick=()=>{
    S.tool=b.dataset.tool;
-   if(!["weight","rope","pan"].includes(S.tool))stopTest();
    refreshUI();
  });
  const cb=$("#copyBtn");if(cb)cb.onclick=copySelection;
@@ -1135,10 +1404,13 @@ function buildTools(){
    pan:S.dim===3?"Drag to orbit. Shift-drag pans. Scroll/pinch zooms.":"Drag to pan. Scroll/pinch zooms.",
    line:"Drag a line — it fills with members of the current material.",
    parabola:"Drag across: the drag height sets the arch/sag. Great for arches & cables.",
-   weight:"Tap to place a weight (adjust kg in Advanced → Test). During a test it drops live.",
-   rope:"Drag from a node to an anchor point to tie a rope. Works during a test too!"
+   weight:"Tap to drop a weight. Live during a test, paused or not.",
+   rope:"Drag car/weight → node to hang it underneath, or node → empty space to anchor a rope. Works paused!",
+   grab:"Hold a node, member, car or weight and pull — spring force grows as you drag. Release to let go.",
+   car:"Tap to drop a car. Stack them, rope one underneath, or raise its weight slowly while it sits there."
  };
- $("#hint").textContent=S.testing?"Testing! Weights and ropes still work. Press ▶ Test again to go back to building.":(hints[S.tool]||"");
+ $("#hint").textContent=S.testing?(S.paused?"⏸ Paused: stack cars, rope one underneath, grab & pull, delete members — then resume."
+   :"Testing — no lockout! Grab & pull, stack cars, rope, delete, pause. ⏹ Build when done."):(hints[S.tool]||"");
 }
 function advGroup(label,inner){
  return`<div class="advGroup"><label>${label}</label><div class="advRow">${inner}</div></div>`;
@@ -1174,8 +1446,9 @@ function buildAdvBar(){
     <span class="val">wind</span><input type="range" id="windRange" min="-40" max="40" value="${S.wind}">
     <span class="val" id="windVal">${S.wind}</span>
     <button id="gustBtn" class="${S.gust?"on":""}">Gusts</button>
-    <button id="collBtn" class="${S.collision?"on":""}">Collision</button>
-    <span class="val">weight kg</span><input type="number" id="weightKg" value="${S.weightMass}" min="10" max="20000" step="50" style="width:76px">`)+
+    <button id="collBtn" class="${S.collision?"on":""}" title="Default: only walls/terrain + road deck collide">Full collision</button>
+    <span class="val">weight kg</span><input type="number" id="weightKg" value="${S.weightMass}" min="10" max="20000" step="50" style="width:76px">
+    <span class="val">car kg</span><input type="number" id="carKg" value="${S.carMass}" min="50" max="30000" step="50" style="width:76px">`)+
   advGroup("Examples",`
     <button data-ex="bridge">Truss bridge</button>
     <button data-ex="tower">Tower</button>
@@ -1210,12 +1483,65 @@ function buildAdvBar(){
  $("#repH").onchange=e=>{S.repeatH=clamp(+e.target.value||3,1,12);syncRepeats();};
  $("#windRange").oninput=e=>{S.wind=+e.target.value;$("#windVal").textContent=S.wind;};
  $("#gustBtn").onclick=()=>{S.gust=!S.gust;refreshUI();};
- $("#collBtn").onclick=()=>{S.collision=!S.collision;toast(S.collision?"Weights collide with structure":"Collision off — weights pass through");refreshUI();};
+ $("#collBtn").onclick=()=>{S.collision=!S.collision;
+   toast(S.collision?"Full collision ON — every member is solid":"Default collision — only walls/terrain + road deck are solid");refreshUI();};
  $("#weightKg").onchange=e=>S.weightMass=clamp(+e.target.value||400,10,20000);
+ $("#carKg").onchange=e=>S.carMass=clamp(+e.target.value||900,50,30000);
  bar.querySelectorAll("[data-ex]").forEach(b=>b.onclick=()=>loadExample(b.dataset.ex));
 }
+function buildTestBar(){
+ const bar=$("#testBar");
+ bar.className=S.testing?"show":"";
+ const pb=$("#pauseBtn"),sb=$("#speedBtn");
+ if(pb){pb.style.display=S.testing?"":"none";pb.textContent=S.paused?"▶ Resume":"⏸ Pause";}
+ if(sb){sb.style.display=S.testing?"":"none";sb.textContent=S.timeScale+"×";}
+ if(!S.testing){bar.innerHTML="";return;}
+ const sel=S.weights.find(w=>w.id===S.selObject);
+ bar.innerHTML=`<b>${S.paused?"⏸ Paused":"▶ Testing"}</b> — give it hell
+  <div class="row">
+   <button id="tbPause">${S.paused?"▶ Resume":"⏸ Pause"}</button>
+   <button id="tbSlow">🐌 Slow-mo</button>
+   <button id="tbCar">🚗 + Car</button>
+   <button id="tbWeight">🏋 + Weight</button>
+  </div>
+  ${sel?`<div class="row"><span>${sel.kind==="car"?"🚗":"🏋"} <b id="tbMassVal">${sel.mass} kg</b></span>
+   <button id="tbMinus">−</button>
+   <input type="range" id="tbMass" min="50" max="12000" step="50" value="${Math.min(12000,sel.mass)}">
+   <button id="tbPlus">+</button>
+   <button id="tbDel">🗑</button></div>
+  <div style="color:var(--muted);font-size:12px">Slide to raise its weight slowly while it sits there.</div>`
+  :`<div style="color:var(--muted);font-size:12px;margin-top:4px">Tap a car/weight (Select or Grab) to adjust its kg live.</div>`}`;
+ $("#tbPause").onclick=togglePause;
+ $("#tbSlow").onclick=cycleSpeed;
+ $("#tbCar").onclick=()=>{S.tool="car";toast("Tap where the car drops");refreshUI();};
+ $("#tbWeight").onclick=()=>{S.tool="weight";toast("Tap where the weight drops");refreshUI();};
+ if(sel){
+   const apply=v=>{setObjectMass(sel.id,v);$("#tbMassVal").textContent=sel.mass+" kg";};
+   $("#tbMass").oninput=e=>apply(+e.target.value);
+   $("#tbMinus").onclick=()=>{apply(sel.mass-100);buildTestBar();};
+   $("#tbPlus").onclick=()=>{apply(sel.mass+100);buildTestBar();};
+   $("#tbDel").onclick=()=>{
+     S.weights=S.weights.filter(w=>w.id!==sel.id);
+     S.ropes=S.ropes.filter(r=>r.objId!==sel.id);
+     if(S.sim){S.sim.weights=S.sim.weights.filter(w=>w.id!==sel.id);
+       S.sim.ropes=S.sim.ropes.filter(r=>r.objId!==sel.id);}
+     S.selObject=null;refreshUI();};
+ }
+}
+function togglePause(){
+ if(!S.testing)return;
+ S.paused=!S.paused;
+ toast(S.paused?"⏸ Time paused — stack cars, rope one underneath, then resume":"▶ Time resumed");
+ refreshUI();
+}
+function cycleSpeed(){
+ const speeds=[1,0.5,0.25,0.1,2];
+ S.timeScale=speeds[(speeds.indexOf(S.timeScale)+1)%speeds.length];
+ toast("Simulation speed "+S.timeScale+"×");
+ refreshUI();
+}
 function refreshUI(){
- buildTools();buildAdvBar();
+ buildTools();buildAdvBar();buildTestBar();
  $$("#modeSeg button").forEach(b=>b.classList.toggle("on",
    (b.dataset.mode==="sandbox"&&S.mode==="sandbox")||(b.dataset.mode==="levels"&&S.mode==="levels")));
  $$("#dimSeg button").forEach(b=>b.classList.toggle("on",+b.dataset.dim===S.dim));
@@ -1224,13 +1550,13 @@ function refreshUI(){
  $("#advToggle").classList.toggle("on",S.advanced);
 }
 function clearStructure(keepAnchors){
- S.members=[];S.weights=[];
+ S.members=[];S.weights=[];S.ropes=[];S.selObject=null;
  S.nodes=keepAnchors?S.nodes.filter(n=>n.pinned):[];
  S.selected.clear();S.selMembers.clear();stopTest();
 }
 function loadLevel(level){
  S.mode="levels";S.level=level;S.dim=2;
- S.nodes=[];S.members=[];S.weights=[];undoStack=[];redoStack=[];
+ S.nodes=[];S.members=[];S.weights=[];S.ropes=[];undoStack=[];redoStack=[];
  for(const[x,y]of level.anchors)addNode(x,y,0,true);
  if(level.kind==="bridge"){
    S.cam.x=level.gap/2;S.cam.y=2;S.cam.scale=clamp(VW/(level.gap+16),16,40);
@@ -1252,7 +1578,7 @@ function loadSandbox(){
 }
 function loadExample(kind,silent){
  pushUndo();
- S.nodes=[];S.members=[];S.weights=[];
+ S.nodes=[];S.members=[];S.weights=[];S.ropes=[];
  if(kind==="bridge"){
    const span=16,n=8;
    const bot=[],top=[];
@@ -1300,7 +1626,7 @@ function loadExample(kind,silent){
 }
 /* ---- test run / win-lose ---- */
 function startTest(){
- S.sim=makeSim();S.testing=true;S.result=null;
+ S.sim=makeSim();S.testing=true;S.result=null;S.paused=false;
  if(S.level&&S.level.kind==="tower"){
    if(structureHeight()<S.level.height-0.01)
      toast(`Only ${structureHeight().toFixed(1)} m — goal is ${S.level.height} m. Testing anyway!`);
@@ -1309,7 +1635,7 @@ function startTest(){
  refreshUI();
 }
 function stopTest(){
- S.testing=false;S.sim=null;
+ S.testing=false;S.sim=null;S.paused=false;
  const b=$("#testBtn");if(b){b.textContent="▶ Test";}
 }
 function checkResult(){
@@ -1348,14 +1674,14 @@ const LS={slots:"trussworks.slots.v1",progress:"trussworks.progress.v1",auto:"tr
 function lsGet(k,def){try{const v=localStorage.getItem(k);return v?JSON.parse(v):def}catch(e){return def}}
 function lsSet(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){toast("Browser storage is full/blocked — export to a file instead")}}
 function serializeStructure(name){
- return{app:"TrussWorks",version:1,name:name||"structure",dim:S.dim,
-   nodes:S.nodes,members:S.members,weights:S.weights,
+ return{app:"TrussWorks",version:2,name:name||"structure",dim:S.dim,
+   nodes:S.nodes,members:S.members,weights:S.weights,ropes:S.ropes,
    settings:{physics:S.physics,failure:S.failure,fatigue:S.fatigue,wind:S.wind,gust:S.gust}};
 }
 function loadStructure(d){
  if(!d||d.app!=="TrussWorks"||!Array.isArray(d.nodes))throw new Error("not a TrussWorks structure");
  pushUndo();
- S.nodes=d.nodes;S.members=d.members||[];S.weights=d.weights||[];
+ S.nodes=d.nodes;S.members=d.members||[];S.weights=d.weights||[];S.ropes=d.ropes||[];
  S.dim=d.dim||2;S.level=null;S.mode="sandbox";
  nextId=1+Math.max(0,...S.nodes.map(n=>n.id),...S.members.map(m=>m.id));
  if(d.settings){S.physics=d.settings.physics||"simple";S.failure=d.settings.failure||"snap";
@@ -1399,7 +1725,25 @@ function importCode(code){
 function openModal(id){$("#"+id).classList.add("show")}
 function closeModal(id){$("#"+id).classList.remove("show")}
 $$(".modal").forEach(m=>m.addEventListener("click",e=>{if(e.target===m)m.classList.remove("show")}));
-const DEVLOG=`v1.0 — first full build (2026-12-22)
+const DEVLOG=`v1.1 — give it hell (2026-12-22, Cayden's pre-test changes)
+• Collision default: only walls/terrain + road deck are solid. Members,
+  nodes, cars and weights pass through each other (cars/weights still
+  stack on each other). ⚙ Advanced → Test → "Full collision" makes every
+  member solid again.
+• Testing no longer locks you out. While a test runs (or is paused) you can
+  grab & pull, spawn/stack cars and weights, rope things, delete members
+  live, add members/nodes live, anchor live, pause/resume, slow-mo.
+• 🖐 Grab & pull: hold a node/member/car/weight, a spring-vector to your
+  mouse/finger pulls it — harder the further you drag, force shown in kN.
+  Release to let go. Works paused (force applies on resume).
+• 🚗 Cars: tap to drop, stack them on top, select one and slide its weight
+  up slowly while it sits there (test panel, top right). Mass label shown.
+• ⏸ Pause time, drag a rope from a car underneath to a bridge node,
+  resume, watch it hang and swing. Ropes also work car→node live.
+• Test panel: pause, slow-mo (1×/0.5×/0.25×/0.1×/2×), +car, +weight,
+  selected-object kg slider. Space pauses during a test.
+
+v1.0 — first full build (2026-12-22)
 Built all at once from Cayden's spec, as requested. He and his friends
 batch-test bugs; fixes come in rounds.
 
@@ -1454,6 +1798,8 @@ const HELP=`<h3>The loop</h3>
 <li><b>Rope</b> — pulls only, ZERO compression: push it and it folds. <b>Steel cable</b> — same idea, much stronger.</li>
 <li><b>Road deck</b> — the truck drives on this.</li>
 </ul>
+<h3>Give it hell (testing is not a lockout)</h3>
+<p>During a test you can still do almost everything: <b>🖐 Grab &amp; pull</b> anything with a spring to your mouse/finger, drop and <b>stack 🚗 cars</b>, select a car and slide its weight up slowly, <b>⏸ pause time</b> and rope a car underneath the bridge before resuming, delete members live, even add new ones. By default only walls/terrain and the road deck collide — turn on <b>Full collision</b> in ⚙ Advanced → Test if you want every member solid.</p>
 <h3>Advanced (⚙ top right)</h3>
 <p>Simple vs advanced physics toggle, bend/snap, metal fatigue, West Point-style steel types + cross-sections + diameter, symmetry, grid/snap, repeat floors, wind, weights, collision. Simple mode stays clean until you ask for more.</p>
 <h3>Saving</h3>
@@ -1463,7 +1809,7 @@ const HELP=`<h3>The loop</h3>
 const TUTORIAL=[
  ["Welcome to TrussWorks 🏗","You build bridges and skyscrapers out of nodes and members, then test them until they break — or don't. Triangles are strong. Rectangles fold. That's basically engineering."],
  ["Build","Pick a material on the left, then drag on the canvas to place a member. Drag from an existing joint to connect to it. The 🛣 Road tool lays deck the truck can drive on."],
- ["Test","Press ▶ Test. Green is safe, yellow is working hard, red is about to fail. Watch WHERE it breaks — that's the lesson."],
+ ["Test — and give it hell","Press ▶ Test. Green is safe, yellow is working hard, red is about to fail. Testing never locks you out: grab & pull parts, stack cars, pause time and rope a car underneath, delete members live. Watch WHERE it breaks — that's the lesson."],
  ["Grow into it","⚙ Advanced (top right) reveals the deep stuff: steel types and cross-sections like West Point Bridge Designer, bend-vs-snap, metal fatigue, symmetry, repeat floors for skyscrapers, wind and weights. It stays hidden until you want it, so the first screen is never overwhelming."],
  ["Don't lose your work","💾 Saves has 8 slots plus export/import. Browser storage can be erased, so export your best structures as files or codes."]
 ];
@@ -1491,6 +1837,8 @@ $$("#dimSeg button").forEach(b=>b.onclick=()=>{
 });
 $("#testBtn").onclick=()=>{S.testing?stopTest():startTest();refreshUI();};
 $("#resetBtn").onclick=()=>{if(S.testing)startTest();refreshUI();};
+$("#pauseBtn").onclick=togglePause;
+$("#speedBtn").onclick=cycleSpeed;
 $("#toolsToggle").onclick=()=>$("#tools").classList.toggle("hidden");
 $("#undoBtn").onclick=undo;$("#redoBtn").onclick=redo;
 $("#advToggle").onclick=()=>{
@@ -1537,6 +1885,7 @@ function buildLevels(){
  }
 }
 window.addEventListener("keydown",e=>{
+ if(e.key===" "&&S.testing&&document.activeElement.tagName!=="INPUT"){e.preventDefault();togglePause();return;}
  if(e.key===" "){cv.spaceKey=true;}
  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="z"){e.preventDefault();undo();}
  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="y"){e.preventDefault();redo();}
@@ -1562,8 +1911,8 @@ let lastT=performance.now(),acc=0;
 function frame(now){
  requestAnimationFrame(frame);
  let dt=Math.min(0.05,(now-lastT)/1000);lastT=now;
- if(S.testing&&S.sim){
-   acc+=dt;
+ if(S.testing&&S.sim&&!S.paused){
+   acc+=dt*S.timeScale;
    const step=1/60;let n=0;
    while(acc>=step&&n<3){simStep(S.sim,step);acc-=step;n++;}
    if(n===3)acc=0;
@@ -1594,12 +1943,25 @@ try{
  if(q.get("seen")){lsSet(LS.seen,true);closeModal("tutorialModal");}
  refreshUI();
  if(q.get("test"))startTest();
+ if(q.get("hell")){
+   /* demo: stacked cars on deck + one roped underneath, test running */
+   startTest();
+   spawnObject("car",8,5.6,0,900);
+   spawnObject("car",8,7.6,0,1400);
+   const hung=spawnObject("car",5,1.5,0,900);
+   const dn=S.nodes.filter(n=>Math.abs(n.y-4)<0.01)
+     .reduce((m,n)=>Math.abs(n.x-5)<Math.abs(m.x-5)?n:m,S.nodes[0]);
+   if(dn)attachRopeToNode(S.sim,hung.id,dn.id);
+   S.tool="grab";refreshUI();
+ }
 }catch(e){}
 /* exposed for headless tests */
 globalThis.TrussWorks={S,MATERIALS,STEELS,SECTIONS,LEVELS,memberProps,bucklingFactor,
  makeSim,simStep,addNode,addMember,totalCost,serializeStructure,loadStructure,
  exportCode,importCode,repeatFloors,syncRepeats,loadExample,loadLevel,DEVLOG,
- linePoints,parabolaPoints,createMemberWithSymmetry,copySelection,pasteClipboard,checkLen};
+ linePoints,parabolaPoints,createMemberWithSymmetry,copySelection,pasteClipboard,checkLen,
+ spawnObject,setObjectMass,attachRopeToNode,setGrab,clearGrab,grabPoint,
+ startTest,stopTest,togglePause,deleteLiveAt,liveAddMember,liveAddNode};
 </script>
 </body>
 </html>

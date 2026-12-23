@@ -1,6 +1,6 @@
 # Spec checklist — Cayden's spec vs v1.0 build
 
-Audited item by item against `~/memory/topics/trussing-game.md`,
+v1.1 additions audited below. Audited item by item against `~/memory/topics/trussing-game.md`,
 the goal `GOAL.md` design notes, and Cayden's 2026-12-22 start message.
 
 ## Core
@@ -79,3 +79,15 @@ the goal `GOAL.md` design notes, and Cayden's 2026-12-22 start message.
 - [x] Import .json file
 - [x] No accounts; storage volatility explained in-game
 - [x] Hosted static (see README for URLs + jsDelivr content-type evidence)
+
+## v1.1 — Cayden's pre-test changes (2026-12-22 18:50 CST)
+
+- [x] Default collision: walls/terrain + road deck only
+- [x] Full-collision toggle makes every member solid
+- [x] Test run does not lock the user out (live + paused interaction)
+- [x] Grab tool: spring-vector to mouse, force grows with drag, kN shown, touch
+- [x] Stack multiple cars on top of a structure
+- [x] Car weight adjustable live, incl. slowly increasing while seated (slider)
+- [x] Pause time, rope a car underneath the bridge, resume, it hangs/swings
+- [x] Delete member live during test; add member/node live; anchor live
+- [x] Pause/resume + slow-mo

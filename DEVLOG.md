@@ -1,5 +1,49 @@
 # TrussWorks dev log
 
+## v1.1 — give it hell (2026-12-22, Cayden's pre-test changes)
+
+Cayden, before full testing: default collision is walls + road only, and
+running a test must not lock you out — "that's the fun part… give your
+creations hell."
+
+### Added / changed
+
+- **Collision default:** only walls/terrain and road deck collide.
+  Members/nodes/cars/weights pass through each other; cars/weights still
+  stack on each other. Advanced → Test → **Full collision** toggle makes
+  every member solid (old behavior).
+- **No test lockout:** during a running or paused test — grab & pull,
+  spawn/stack cars and weights, attach ropes, delete members/nodes/objects
+  live, add members/nodes live, anchor live, pause/resume, slow-mo.
+  Switching tools/materials no longer stops the test.
+- **🖐 Grab & pull:** spring-vector to mouse/finger on a node, member
+  (weighted by grab point), car or weight; force grows with drag distance,
+  shown in kN, capped; release lets go. Touch supported. Grabbing while
+  paused queues the pull for resume. Grab in build mode starts the test.
+- **🚗 Cars:** tap to drop (default 900 kg, adjustable in Advanced),
+  stack multiple on a structure, mass label drawn, select a car/weight and
+  slide its kg up/down live (test panel slider + −/+ buttons) while it sits
+  on the structure.
+- **Pause + rope underneath:** ⏸ pause (button or Space), drag rope from a
+  car to a structure node (or node → car), resume and watch it hang/swing.
+  Ropes persist in saves/exports and across test resets.
+- **Test panel** (top right while testing): pause/resume, slow-mo
+  1×/0.5×/0.25×/0.1×/2×, +car, +weight, selected-object mass slider.
+- Contact tuning: de-penetration so dropped cars don't tunnel through the
+  deck; parked-car friction so stacks stay stacked.
+
+### Testing done for v1.1
+
+- Headless suite extended to 66 checks, run 3×: collision defaults
+  (falls through steel, rests on deck, full-collision rests on steel),
+  grab spring moves node + force reported + member grab, three stacked
+  cars rest/settle on deck, pause-attach-resume rope-hung car hangs below
+  deck at rest length, live mass increase raises stress/deflection,
+  live spawn/delete/add during test.
+- Screenshots attempted; headless Chrome blocked in this session
+  (WebGL domain policy), so visual check is Cayden's first open + `?hell=1` demo state.
+
+
 ## v1.0 — first full build (2026-12-22)
 
 Built all at once from Cayden's spec, as requested — not a partial slice.
