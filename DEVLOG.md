@@ -1,5 +1,46 @@
 # TrussWorks dev log
 
+## v1.3 — material flexing (2026-12-24)
+
+Cayden clarified: "add realistic material flexing", then corrected: not
+the heavy realistic-physics kind — "a bit of flex on some stuff", in the
+normal/simple default mode too, not gated to advanced physics.
+
+### Added
+
+- **Visible transverse flexing per material** (`memberFlex` /
+  `memberCurvePoint`, exposed on the TrussWorks API): wood flexes
+  noticeably and springs back, steel much less, road deck moderate-low,
+  concrete almost none. Simple physics shows subtle game-feel flex
+  (0.8x scale); advanced shows somewhat more (1.15x) — neither is rigid.
+- Deflection scales with length^1.55 and nonlinearly with stress ratio
+  (~ratio^2.2 saturating: a structurally sound beam at low stress stays
+  nearly straight, visible flex mainly near its limit; springs back,
+  never noodly), and 1/sqrt(section inertia), so
+  thicker members and solid sections flex less than thin/hollow ones.
+  Hard caps: 0.30 m rigid members, 0.65 m rope/cable.
+- Horizontal members sag under self-weight + load; compression members
+  bow perpendicular (more when long/thin/highly stressed, stable
+  per-member bow side); tension straightens sag. Yielded metal
+  (bendDamage) keeps a permanent bow.
+- Rope/cable sag when slack/low tension (catenary-ish curve) and
+  straighten under tension; cable sags less than rope.
+- Members render as smooth world-space curves in 2D and 3D; advanced
+  per-segment stress colors and the deck dashed centerline follow the
+  curve; fatigue marker sits on the curve midpoint. Sim flex is smoothed
+  per member (`flexVec`) so it does not jitter. Build mode shows
+  self-weight sag / rope hang.
+- Physics/failure behaviour unchanged: visual deflection model layered
+  on the axial XPBD solver, not full beam FEA.
+
+### Testing done for v1.3
+
+- Headless suite extended to 122 checks (wood > steel > concrete flex,
+  simple-mode flex > 0 with steel/concrete ordering, advanced > simple,
+  longer flexes more, thicker/solid steel flexes less, compression bow,
+  rope sag vs tension, caps/finiteness at extreme load, curve endpoints
+  exact, live sim smoothed flex + bridge still holds), run 3x.
+
 ## v1.2 — Cayden's first testing round fixes (2026-12-22 19:32 CST)
 
 ### Fixed / changed

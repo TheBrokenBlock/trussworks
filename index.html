@@ -264,6 +264,84 @@ function memberTangentEA(m,len,advanced){
  return 1/(1/Math.max(1,tangent)+1/jointEA);
 }
 
+
+/* ---- visible material flexing (Cayden 2026-12-24: "add realistic
+   material flexing") ----
+   Transverse deflection model, game-scaled beam behaviour:
+   deflection ~ flexibility * length^1.55 / sqrt(section inertia),
+   saturating with stress ratio so it springs back under load and can
+   never go noodly. Wood flexes noticeably, steel much less, concrete
+   almost none, road deck moderate-low. Horizontal members sag under
+   self-weight + load; compression members bow sideways (more when
+   long/thin/highly stressed, like buckling); tension straightens sag.
+   Rope/cable hang in a catenary-ish sag when slack or lightly loaded
+   and pull straight under tension. This is a visual deflection model
+   layered on the axial XPBD solver — physics/failure are unchanged.
+   NOT gated to advanced/realistic physics (Cayden 2026-12-24): simple
+   (default) mode shows a bit of game-feel flex on wood/rope/cable, a
+   little on steel/deck, near-none on concrete; advanced shows somewhat
+   more. Modest amounts, never noodly. Deflection scales nonlinearly
+   with stress ratio (~ratio^2.2, Cayden 2026-12-24): a structurally
+   sound beam at low stress stays nearly straight; visible flex mainly
+   appears as a member approaches its limit. */
+const FLEX_COEFF={wood:1.0,steel:0.35,concrete:0.12,deck:0.45,rope:1.0,cable:0.55};
+function memberFlex(m,a,b){
+ const props=m.props||memberProps(m);
+ const len=(a&&b)?Math.max(0.05,dist3(a,b)):Math.max(0.05,m.length||m.rest||4);
+ const rest=Math.max(0.05,m.rest||len);
+ const ratio=Math.max(0,isFinite(m.ratioSmooth)&&m.ratioSmooth>0?m.ratioSmooth:(m.ratio||0));
+ const force=isFinite(m.force)?m.force:(m.loadSign?m.loadSign*ratio:0);
+ const coeff=FLEX_COEFF[m.mat]!==undefined?FLEX_COEFF[m.mat]:0.4;
+ const advanced=m.physics?m.physics==="advanced":
+   (typeof S!=="undefined"&&S.physics==="advanced");
+ const modeScale=advanced?1.15:0.8; /* simple still flexes, advanced a bit more */
+ let ux=1,uy=0,uz=0;
+ if(a&&b){ux=(b.x-a.x)/len;uy=(b.y-a.y)/len;uz=((b.z||0)-(a.z||0))/len;}
+ const horiz=Math.hypot(ux,uz); /* 1 = horizontal, 0 = vertical */
+ let sag=0,bow=0,cap;
+ if(props.tensionOnly){
+   /* rope/cable: sag from slack + self-weight, straightens under tension */
+   const slack=clamp((rest-len)/rest,0,0.6);
+   const base=m.mat==="cable"?0.016:0.028;
+   sag=modeScale*len*(base+slack*0.5)*Math.pow(horiz,1.2)/(1+ratio*7);
+   cap=Math.min(0.65,0.13*len);
+ }else{
+   const lenFactor=Math.pow(clamp(len/4,0.35,2.2),1.55);
+   const stiff=clamp(1/Math.sqrt(clamp(props.inertiaMul||1,0.04,40)),0.22,2.2);
+   const loadSat=Math.pow(ratio,2.2)/(Math.pow(ratio,2.2)+0.35);
+   /* nonlinear in stress: sound beam ~straight, flex near the limit;
+      saturating so it springs back and never goes noodly */
+   const selfSag=modeScale*0.020*coeff*lenFactor*stiff;
+   sag=(selfSag+modeScale*0.30*coeff*lenFactor*stiff*loadSat*0.65)*Math.pow(horiz,1.5);
+   if(force>0)sag/=(1+ratio*1.8); /* tension pulls it straight */
+   if(force<0){
+     const slender=clamp((len/Math.max(0.02,props.dia))/42,0.45,2.1);
+     bow=modeScale*0.22*coeff*lenFactor*stiff*loadSat*slender;
+   }
+   if(m.bendDamage)bow+=m.bendDamage*0.15*(0.4+coeff); /* yielded metal stays bent */
+   cap=Math.min(0.30,0.05*len+0.04);
+ }
+ /* bow direction: perpendicular to the member (in-plane for 2D), sign from
+    a stable per-member hash — buckling picks a side and stays there */
+ let px,py,pz;
+ if(Math.abs(uz)>0.9){px=uy;py=-ux;pz=0;}else{px=uy;py=-ux;pz=0;}
+ /* cross(axis,(0,0,1)) = (uy,-ux,0); near-vertical members bow sideways */
+ if(Math.hypot(px,py)<0.2){px=1;py=0;pz=0;}
+ const pl=Math.hypot(px,py,pz)||1;px/=pl;py/=pl;pz/=pl;
+ const sign=(((m.id||1)*2654435761)>>>0)%2?1:-1;
+ let vx=px*bow*sign,vy=-sag+py*bow*sign,vz=pz*bow*sign;
+ let amount=Math.hypot(vx,vy,vz);
+ if(amount>cap&&amount>0){const k=cap/amount;vx*=k;vy*=k;vz*=k;sag*=k;bow*=k;amount=cap;}
+ return{amount,sag,bow,cap,x:vx,y:vy,z:vz,coeff,len,ratio,advanced,modeScale};
+}
+/* point along the flexed member curve: endpoints exact, max at midpoint */
+function memberCurvePoint(a,b,flex,t){
+ const shape=Math.sin(Math.PI*clamp(t,0,1));
+ return{x:lerp(a.x,b.x,t)+(flex?flex.x:0)*shape,
+        y:lerp(a.y,b.y,t)+(flex?flex.y:0)*shape,
+        z:lerp(a.z||0,b.z||0,t)+(flex?flex.z:0)*shape};
+}
+
 /* ---------------- Levels ---------------- */
 const LEVELS=[
  {id:"b1",kind:"bridge",name:"First Crossing",desc:"A short 12 m gap. Wood and triangles are your friends.",gap:12,budget:2600,vehicle:650,anchors:[[-2,0],[0,0],[12,0],[14,0]]},
@@ -345,7 +423,8 @@ function makeSim(){
    if(!na.pinned)na.mass+=mass/2; if(!nb.pinned)nb.mass+=mass/2;
    return{id:m.id,a:m.a,b:m.b,mat:m.mat,props:p,rest:len,lambda:0,force:0,ratio:0,
      broken:false,bendDamage:0,fatigueDamage:0,plastic:0,stiffMul:1,ratioSmooth:0,
-     segStress:[0,0,0],peakRatio:0,lastExtremum:0,trend:0,prevSigned:0,ghost:0};
+     segStress:[0,0,0],peakRatio:0,lastExtremum:0,trend:0,prevSigned:0,ghost:0,
+     flexVec:{x:0,y:0,z:0},flexAmount:0};
  });
  nodes.forEach(n=>{n.invMass=n.pinned?0:1/Math.max(2,n.mass)});
  const weights=S.weights.map(w=>({id:w.id,x:w.x,y:w.y,z:w.z||0,vx:0,vy:0,vz:0,
@@ -598,6 +677,14 @@ function simStep(sim,dt,opts){
     const bend=m.bendDamage;
     m.segStress=[ratio*(1-bend*0.3),ratio*(1+bend*0.85),ratio*(1-bend*0.3)];
   }else m.segStress=[ratio,ratio,ratio];
+  /* visible material flexing: smooth toward target so it never jitters */
+  {const target=memberFlex(m,a,b);
+   if(!m.flexVec)m.flexVec={x:0,y:0,z:0};
+   const k=clamp(dt*9,0,0.35);
+   m.flexVec.x+=(target.x-m.flexVec.x)*k;
+   m.flexVec.y+=(target.y-m.flexVec.y)*k;
+   m.flexVec.z+=(target.z-m.flexVec.z)*k;
+   m.flexAmount=Math.hypot(m.flexVec.x,m.flexVec.y,m.flexVec.z);}
   /* metal fatigue: damage from stress-range cycles (rainflow-lite) */
   if(S.fatigue&&m.props.bendable){
     const signed=force>=0?ratio:-ratio;
@@ -817,28 +904,43 @@ function draw(){
    let col=props.color;
    if(sim&&S.stressView)col=stressColor(sm?sm.ratio:0);
    if(S.selMembers.has(m.id))col="#ffb340";
-   ctx.lineCap="round";
+   ctx.lineCap="round";ctx.lineJoin="round";
+   /* visible material flexing: smooth curve, endpoints exact. In a test the
+      smoothed sim flexVec is used (no jitter); in build mode the member
+      shows its self-weight sag / rope hang. Works in 2D and 3D because the
+      curve is built in world space and projected point by point. */
+   const flexVec=(sm&&sm.flexVec)?sm.flexVec:memberFlex(m,a,b);
+   const strokeCurve=(t0,t1,steps)=>{
+     ctx.beginPath();
+     for(let i=0;i<=steps;i++){
+       const t=t0+(t1-t0)*i/steps;
+       const sp=project(memberCurvePoint(a,b,flexVec,t));
+       if(i===0)ctx.moveTo(sp.x,sp.y);else ctx.lineTo(sp.x,sp.y);
+     }
+     ctx.stroke();
+   };
    if(sim&&S.physics==="advanced"&&sm&&S.stressView){
-     /* three segments with per-segment stress */
+     /* three segments with per-segment stress, following the flex curve */
      for(let i=0;i<3;i++){
-       const t0=i/3,t1=(i+1)/3;
-       const p0=project({x:lerp(a.x,b.x,t0),y:lerp(a.y,b.y,t0),z:lerp(a.z||0,b.z||0,t0)});
-       const p1=project({x:lerp(a.x,b.x,t1),y:lerp(a.y,b.y,t1),z:lerp(a.z||0,b.z||0,t1)});
-       const bendOff=sm.bendDamage*Math.sin(Math.PI*(t0+t1)/2)*0.35;
        ctx.strokeStyle=stressColor(sm.segStress[i]);ctx.lineWidth=wpx;
-       ctx.beginPath();ctx.moveTo(p0.x,p0.y+bendOff*pa.scale*0.14);
-       ctx.lineTo(p1.x,p1.y+sm.bendDamage*Math.sin(Math.PI*t1)*0.35*pa.scale*0.14);ctx.stroke();
+       strokeCurve(i/3,(i+1)/3,6);
+     }
+     if(m.mat==="deck"){
+       ctx.strokeStyle="rgba(255,255,255,.5)";ctx.lineWidth=1.6;ctx.setLineDash([8,8]);
+       strokeCurve(0,1,16);ctx.setLineDash([]);
      }
    }else{
      ctx.strokeStyle=col;ctx.lineWidth=wpx;
-     ctx.beginPath();ctx.moveTo(pa.x,pa.y);ctx.lineTo(pb.x,pb.y);ctx.stroke();
+     strokeCurve(0,1,16);
      if(m.mat==="deck"){
+       /* dashed centerline follows the flexed deck curve */
        ctx.strokeStyle="rgba(255,255,255,.5)";ctx.lineWidth=1.6;ctx.setLineDash([8,8]);
-       ctx.beginPath();ctx.moveTo(pa.x,pa.y);ctx.lineTo(pb.x,pb.y);ctx.stroke();ctx.setLineDash([]);
+       strokeCurve(0,1,16);ctx.setLineDash([]);
      }
    }
    if(sm&&sm.fatigueDamage>0.03){
-     const mx=(pa.x+pb.x)/2,my=(pa.y+pb.y)/2;
+     const mp=project(memberCurvePoint(a,b,flexVec,0.5));
+     const mx=mp.x,my=mp.y;
      ctx.fillStyle=`rgba(255,80,60,${0.35+0.6*sm.fatigueDamage})`;
      ctx.beginPath();ctx.arc(mx,my,3+4*sm.fatigueDamage,0,7);ctx.fill();
    }
@@ -1094,7 +1196,7 @@ function liveAddMember(aId,bId,mat){
    if(na&&nb)S.sim.members.push({id:m.id,a:aId,b:bId,mat:m.mat,props:memberProps(m),
      rest:dist3(na,nb),lambda:0,force:0,ratio:0,ratioSmooth:0,broken:false,bendDamage:0,
      fatigueDamage:0,plastic:0,stiffMul:1,segStress:[0,0,0],peakRatio:0,lastExtremum:0,
-     trend:0,prevSigned:0,ghost:0});
+     trend:0,prevSigned:0,ghost:0,flexVec:{x:0,y:0,z:0},flexAmount:0});
  }
  return m;
 }
@@ -1992,7 +2094,27 @@ function importCode(code){
 function openModal(id){$("#"+id).classList.add("show")}
 function closeModal(id){$("#"+id).classList.remove("show")}
 $$(".modal").forEach(m=>m.addEventListener("click",e=>{if(e.target===m)m.classList.remove("show")}));
-const DEVLOG=`v1.2 — Cayden's first testing round fixes (2026-12-22)
+const DEVLOG=`v1.3 — material flexing (2026-12-24)
+• Members visibly flex by material — in SIMPLE/default physics too, not
+  just advanced. A bit of game-feel flex, not a heavy beam simulation:
+  wood flexes noticeably and springs back, steel a little, road deck
+  moderate-low, concrete almost none. Advanced physics shows somewhat
+  more of the same flex.
+• A structurally sound beam barely bends: flex scales nonlinearly with
+  stress, so visible bending mainly appears near a member's limit.
+• Horizontal members sag under self-weight + load; compression members
+  bow slightly sideways (more when long, thin, or highly stressed);
+  tension pulls members straighter. Longer members flex more; thicker
+  members and higher-inertia sections flex less. Deflection is capped
+  and smoothed, so it never looks noodly or jitters.
+• Rope and steel cable hang with a sag when slack or lightly loaded and
+  pull straight under tension (cable sags less than rope).
+• Members render as smooth curves in 2D and 3D, including advanced
+  per-segment stress colors and the road deck's dashed centerline.
+• Physics and failure behaviour are unchanged — this is the visible
+  deflection layer on top of the existing solver.
+
+v1.2 — Cayden's first testing round fixes (2026-12-22)
 • Broken members NEVER disappear, any mode (simple/advanced, bend/snap).
   A break leaves two physical fragments hanging from their nodes, swinging
   and resting on terrain/road. They carry no load. Reset/rebuild clears them.
@@ -2261,7 +2383,7 @@ globalThis.TrussWorks={S,MATERIALS,STEELS,SECTIONS,LEVELS,memberProps,bucklingFa
  linePoints,parabolaPoints,createMemberWithSymmetry,copySelection,pasteClipboard,checkLen,
  spawnObject,setObjectMass,attachRopeToNode,setGrab,clearGrab,grabPoint,
  selectAt,boxSelect,toggleAnchorNodes,anchorSelection,deleteSelection,
- memberForce,memberTangentEA,spawnDebris,project,
+ memberForce,memberTangentEA,memberFlex,memberCurvePoint,FLEX_COEFF,spawnDebris,project,
  startTest,stopTest,togglePause,deleteLiveAt,liveAddMember,liveAddNode};
 </script>
 </body>

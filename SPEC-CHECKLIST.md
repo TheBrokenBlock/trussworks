@@ -104,3 +104,14 @@ the goal `GOAL.md` design notes, and Cayden's 2026-12-22 start message.
       2D+3D, mouse+touch; pan/orbit separate
 - [x] Anchor nodes can be unanchored back to normal (tool click, selection
       buttons, A key; live, multi-node, level anchors)
+
+## v1.3 — material flexing (2026-12-24)
+
+- [x] Visible material flexing in simple/default physics (not advanced-only)
+- [x] Wood noticeable, steel small, deck moderate-low, concrete near-none
+- [x] Advanced physics shows somewhat more flex; amounts modest/capped
+- [x] Horizontal sag (self-weight + load), compression bow, tension straightens
+- [x] Length / diameter / section-inertia scaling
+- [x] Rope/cable slack sag, straightens under tension
+- [x] Smooth curve rendering 2D + 3D, advanced segment stress + deck dashes follow
+- [x] Smoothed flex (no jitter); physics/failure unchanged

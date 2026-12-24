@@ -530,5 +530,95 @@ console.log("== v1.2 anchor remove / restore ==");
  TW.stopTest();
 }
 
+
+console.log("== v1.3 realistic material flexing ==");
+{
+ const A={x:0,y:4,z:0},B={x:4,y:4,z:0};
+ const flex=(mat,extra,a,b)=>TW.memberFlex(Object.assign({id:7,mat,rest:4,ratio:0.6,force:10000},extra||{}),a||A,b||B);
+ const wood=flex("wood"),steel=flex("steel"),conc=flex("concrete"),deck=flex("deck");
+ check("wood flexes more than steel (same length/load)",wood.amount>steel.amount*1.8,
+   "wood="+wood.amount.toFixed(3)+" steel="+steel.amount.toFixed(3));
+ check("steel flexes more than concrete",steel.amount>conc.amount*1.8,
+   "steel="+steel.amount.toFixed(3)+" concrete="+conc.amount.toFixed(3));
+ check("deck flexes moderate-low (between steel and wood)",
+   deck.amount>steel.amount&&deck.amount<wood.amount,"deck="+deck.amount.toFixed(3));
+ /* Cayden correction: flex is NOT advanced-only — simple/default flexes too */
+ S.physics="simple";
+ const simpleWood=flex("wood"),simpleSteel=flex("steel"),simpleConc=flex("concrete");
+ check("simple physics (default): wood flexes visibly, steel less, concrete near-none",
+   simpleWood.amount>0.03&&simpleSteel.amount>0&&simpleSteel.amount<simpleWood.amount&&
+   simpleConc.amount<simpleSteel.amount&&simpleConc.amount<0.02,
+   "wood="+simpleWood.amount.toFixed(3)+" steel="+simpleSteel.amount.toFixed(3)+
+   " concrete="+simpleConc.amount.toFixed(3));
+ const advWood=flex("wood",{physics:"advanced"});
+ check("advanced physics flexes somewhat more than simple (not gated)",
+   advWood.amount>simpleWood.amount&&advWood.amount<simpleWood.amount*1.8);
+ const simpleRope=TW.memberFlex({id:5,mat:"rope",rest:4.4,ratio:0,force:0,physics:"simple"},A,B);
+ check("simple physics: rope still sags",simpleRope.sag>0.1);
+ /* Cayden: a structurally sound beam must NOT bend a lot — nonlinear in stress */
+ for(const mat of["wood","steel","deck"]){
+   const lo=TW.memberFlex({id:7,mat,rest:4,ratio:0.15,force:0,physics:"simple"},A,B);
+   const hi=TW.memberFlex({id:7,mat,rest:4,ratio:0.9,force:0,physics:"simple"},A,B);
+   const limit=mat==="wood"?0.01:0.005;
+   check(mat+": low-stress beam nearly straight, flex grows near limit",
+     lo.amount<limit*4&&lo.amount<hi.amount*0.25&&hi.amount>lo.amount*3,
+     "ratio.15="+lo.amount.toFixed(4)+" ratio.9="+hi.amount.toFixed(3));
+ }
+ const short=flex("wood",{rest:2},A,{x:2,y:4,z:0});
+ const long=flex("wood",{rest:6},A,{x:6,y:4,z:0});
+ check("longer member flexes more",long.amount>short.amount*1.8,
+   "2m="+short.amount.toFixed(3)+" 6m="+long.amount.toFixed(3));
+ const thin=flex("steel",{dia:0.14}),thick=flex("steel",{dia:0.28});
+ check("thicker steel flexes less (section inertia)",thick.amount<thin.amount*0.6,
+   "dia.14="+thin.amount.toFixed(3)+" dia.28="+thick.amount.toFixed(3));
+ const solid=flex("steel",{dia:0.14,section:"solidSquare"});
+ const hollow=flex("steel",{dia:0.14,section:"hollowSquare"});
+ check("solid section flexes less than hollow (inertia)",solid.amount<hollow.amount);
+ /* compression bow: vertical column bows sideways, more when stressed */
+ const colA={x:0,y:0,z:0},colB={x:0,y:5,z:0};
+ const bowLo=TW.memberFlex({id:3,mat:"wood",rest:5,ratio:0.15,force:-4000},colA,colB);
+ const bowHi=TW.memberFlex({id:3,mat:"wood",rest:5,ratio:0.85,force:-24000},colA,colB);
+ check("compression member bows sideways",bowHi.bow>0.02&&Math.abs(bowHi.x)>0.02,
+   "bow="+bowHi.bow.toFixed(3));
+ check("bow grows with compressive stress",bowHi.bow>bowLo.bow*1.8);
+ const tens=TW.memberFlex({id:3,mat:"wood",rest:5,ratio:0.85,force:24000},colA,colB);
+ check("tension member does not bow",tens.bow===0);
+ /* rope/cable sag */
+ const ropeSlack=TW.memberFlex({id:5,mat:"rope",rest:4.4,ratio:0,force:0},A,B);
+ const ropeTaut=TW.memberFlex({id:5,mat:"rope",rest:4,ratio:0.6,force:9000},A,B);
+ check("rope sags when slack",ropeSlack.sag>0.15,"sag="+ropeSlack.sag.toFixed(3));
+ check("rope sag decreases under tension",ropeTaut.sag<ropeSlack.sag*0.35,
+   "slack="+ropeSlack.sag.toFixed(3)+" taut="+ropeTaut.sag.toFixed(3));
+ const cableSlack=TW.memberFlex({id:5,mat:"cable",rest:4.4,ratio:0,force:0},A,B);
+ check("cable sags less than rope",cableSlack.sag<ropeSlack.sag);
+ /* caps / finiteness under absurd load */
+ for(const mat of["wood","steel","concrete","deck","rope","cable"]){
+   const tensionOnly=(mat==="rope"||mat==="cable");
+   const f=TW.memberFlex({id:9,mat,rest:tensionOnly?60:30,
+     ratio:tensionOnly?0:100,force:tensionOnly?0:-1e9,bendDamage:1},
+     {x:0,y:0,z:0},{x:30,y:0,z:0});
+   check(mat+" flex capped + finite at extreme load",
+     isFinite(f.amount)&&f.amount<=f.cap+1e-9&&f.amount<=0.65,
+     "amount="+f.amount.toFixed(3)+" cap="+f.cap.toFixed(3));
+ }
+ /* curve endpoints exact, midpoint deflected */
+ const mid=TW.memberCurvePoint(A,B,wood,0.5);
+ const end0=TW.memberCurvePoint(A,B,wood,0),end1=TW.memberCurvePoint(A,B,wood,1);
+ check("flex curve: endpoints exact, midpoint sagged",
+   end0.x===A.x&&end0.y===A.y&&end1.x===B.x&&end1.y===B.y&&mid.y<B.y-0.03,
+   "midY="+mid.y.toFixed(3));
+ /* live sim: flexVec smooths in, wood deck members visibly deflect, springs back */
+ reset();TW.loadExample("bridge",true);
+ S.weights.push({id:9300,x:8,y:5.2,z:0,mass:2500,r:0.55});
+ const sim=run(TW.makeSim(),4);
+ const flexed=sim.members.filter(m=>!m.broken);
+ check("sim members carry smoothed flex (finite, some visible)",
+   flexed.every(m=>isFinite(m.flexAmount)&&m.flexAmount<=0.65)&&
+   Math.max(...flexed.map(m=>m.flexAmount))>0.01,
+   "maxFlex="+Math.max(...flexed.map(m=>m.flexAmount)).toFixed(3));
+ check("flexing does not change failure behaviour (bridge still holds)",
+   sim.brokenCount===0);
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail?1:0);
