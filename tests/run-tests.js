@@ -54,7 +54,7 @@ function reset(dim){
  S.nodes=[];S.members=[];S.weights=[];S.level=null;S.mode="sandbox";
  S.dim=dim||2;S.physics="simple";S.failure="snap";S.fatigue=false;
  S.wind=0;S.gust=false;S.collision=false;S.testing=false;S.sim=null;S.ropes=[];S.paused=false;S.timeScale=1;S.selObject=null;
- S.fireSpread=true;S.fireIntensity=1;
+ S.fireSpread=true;S.fireIntensity=1;S.charges=[];S.bombRadius=3;S.bombPower=1;
  S.selected.clear();S.selMembers.clear();
 }
 function run(sim,seconds){
@@ -763,6 +763,160 @@ console.log("== v1.4 fire / heat destruction ==");
  /* heat glow ramp */
  check("steel glow: hotter = brighter/yellower",
    TW.heatGlowColor(0.4)!==TW.heatGlowColor(0.9)&&TW.heatGlowColor(1.3).includes("255"));
+}
+
+console.log("== v1.5 bombs / demolition ==");
+{
+ /* blast breaks weak wood in radius, spares distant, ignites nearby wood */
+ reset();
+ const a=TW.addNode(0,4,0,true),b=TW.addNode(4,4,0,true),c=TW.addNode(20,4,0,true),d=TW.addNode(24,4,0,true);
+ const near=TW.addMember(a.id,b.id,"wood"),far=TW.addMember(c.id,d.id,"wood");
+ const sim=TW.makeSim();
+ const charge=TW.placeCharge(sim,2,4,0,3,1);
+ const stats=TW.detonate(sim,charge);
+ const sNear=sim.members.find(m=>m.id===near.id),sFar=sim.members.find(m=>m.id===far.id);
+ check("blast breaks wood member in radius",sNear.broken===true&&stats.destroyed>=1);
+ check("blast spares distant member",sFar.broken===false&&!sFar.burning);
+ check("blast stats report % destroyed",stats.destroyedPct>0&&stats.total===2);
+ /* small charge: steel resists, wood doesn't */
+ reset();
+ const a2=TW.addNode(0,4,0,true),b2=TW.addNode(4,4,0,true),c2=TW.addNode(0,7,0,true),d2=TW.addNode(4,7,0,true);
+ const wm=TW.addMember(a2.id,b2.id,"wood"),sm2=TW.addMember(c2.id,d2.id,"steel");
+ const sim2=TW.makeSim();
+ TW.detonate(sim2,TW.placeCharge(sim2,2,5.5,0,3,0.35));
+ check("small charge breaks wood, steel resists",
+   sim2.members.find(m=>m.id===wm.id).broken===true&&
+   sim2.members.find(m=>m.id===sm2.id).broken===false);
+ /* impulse moves weights/nodes */
+ reset();
+ const a3=TW.addNode(0,4,0,true),b3=TW.addNode(8,4,0,true);
+ TW.addMember(a3.id,b3.id,"deck");
+ S.weights.push({id:9500,x:4,y:5,z:0,mass:500,r:0.55});
+ const sim3=TW.makeSim();
+ TW.detonate(sim3,TW.placeCharge(sim3,4,3,0,4,1.2));
+ const w=sim3.weights[0];
+ check("blast impulse launches weight",Math.hypot(w.vx,w.vy)>1,
+   "v="+Math.hypot(w.vx,w.vy).toFixed(1));
+ /* ignites wood near blast that survives */
+ reset();
+ const a4=TW.addNode(0,4,0,true),b4=TW.addNode(8,4,0,true);
+ const wm4=TW.addMember(a4.id,b4.id,"wood");
+ const sim4=TW.makeSim();
+ TW.detonate(sim4,TW.placeCharge(sim4,4,6.5,0,3,0.5));
+ const s4=sim4.members.find(m=>m.id===wm4.id);
+ check("blast ignites nearby surviving wood",s4.burning===true||s4.broken===true,
+   "burning="+s4.burning+" broken="+s4.broken);
+ /* redundant tower survives base blast; verdict + base % reported */
+ function tower(width,cols){
+   reset();
+   const floors=6,h=18,L=[],R=[],C=[];
+   for(let i=0;i<=floors;i++){const y=i*h/floors;
+     L.push(TW.addNode(-width,y,0,i===0));R.push(TW.addNode(width,y,0,i===0));
+     if(cols>2)C.push(TW.addNode(0,y,0,i===0));}
+   for(let i=0;i<floors;i++){
+     TW.addMember(L[i].id,L[i+1].id,"steel");TW.addMember(R[i].id,R[i+1].id,"steel");
+     TW.addMember(L[i].id,R[i].id,"steel");
+     TW.addMember(L[i].id,R[i+1].id,"steel");TW.addMember(R[i].id,L[i+1].id,"steel");
+     if(cols>2){TW.addMember(C[i].id,C[i+1].id,"steel");
+       TW.addMember(L[i].id,C[i].id,"steel");TW.addMember(C[i].id,R[i].id,"steel");
+       TW.addMember(L[i].id,C[i+1].id,"steel");TW.addMember(C[i].id,R[i+1].id,"steel");}
+   }
+   return TW.makeSim();
+ }
+ const simR=tower(5,3);
+ TW.detonate(simR,TW.placeCharge(simR,0,1,0,4.6,1.0));
+ run(simR,10);
+ const verdict=TW.standingVerdict(simR);
+ check("redundant tower still standing after base blast",verdict.standing===true,
+   verdict.text+" topY="+verdict.topY.toFixed(1));
+ check("verdict reports base destruction %",verdict.basePct>0&&verdict.text.includes("base"),
+   verdict.text);
+ /* sequential detonate-all */
+ const simS=tower(5,3);
+ TW.placeCharge(simS,-5,1,0,3,0.8);TW.placeCharge(simS,5,1,0,3,0.8);
+ const n=TW.detonateAll(simS);
+ check("detonate-all queues sequential blasts",n===2&&simS.pendingBlasts.length===1);
+ run(simS,3);
+ check("sequential blasts all fire",simS.pendingBlasts.length===0&&simS.charges.length===0);
+}
+console.log("== v1.5 harder levels campaign ==");
+{
+ check("campaign has 15 levels, difficulty ramp present",
+   TW.LEVELS.length===15&&TW.LEVELS.every(l=>l.diff>=1&&l.diff<=5)&&
+   TW.LEVELS[0].diff===1&&TW.LEVELS.filter(l=>l.diff===5).length>=4);
+ check("existing level ids preserved for progress",
+   ["b1","b2","b3","t1","t2","t3"].every(id=>TW.LEVELS.some(l=>l.id===id)));
+ check("all levels load with sane config",TW.LEVELS.every(l=>{
+   reset();TW.loadLevel(l);
+   return S.nodes.length>=4&&S.nodes.every(n=>n.pinned)&&
+     (l.kind==="bridge"?l.gap>0&&l.vehicle>0:l.height>0&&l.time>0)&&l.budget>0;
+ }));
+ /* material restrictions */
+ reset();TW.loadLevel(TW.LEVELS.find(l=>l.id==="b5"));
+ check("wood-only level bans steel, allows wood",
+   TW.canUseMaterial("steel")===false&&TW.canUseMaterial("wood")===true);
+ reset();S.level=null;
+ check("sandbox allows all materials",TW.canUseMaterial("steel")===true);
+ /* reference solutions: scripted truss/tower must pass within budget */
+ function refBridge(lv,mat,diag,hDiv){
+   reset();TW.loadLevel(lv);
+   const n=Math.max(4,Math.round(lv.gap/3)),h=Math.max(2.6,lv.gap/(hDiv||7));
+   const bot=[],top=[];
+   for(let i=0;i<=n;i++){const x=i*lv.gap/n;
+     bot.push(S.nodes.find(o=>o.x===x&&o.y===0)||TW.addNode(x,0,0,i===0||i===n));}
+   for(let i=0;i<=n;i++)top.push(TW.addNode(i*lv.gap/n,h,0,false));
+   for(let i=0;i<n;i++){
+     TW.addMember(bot[i].id,bot[i+1].id,"deck");
+     TW.addMember(top[i].id,top[i+1].id,mat);
+     TW.addMember(bot[i].id,top[i].id,diag);
+     TW.addMember(bot[i].id,top[i+1].id,diag);
+     TW.addMember(top[i].id,bot[i+1].id,diag);
+   }
+   TW.addMember(bot[n].id,top[n].id,diag);
+   const cost=TW.totalCost();
+   const sim=run(TW.makeSim(),32);
+   return{cost,sim};
+ }
+ function refTower(lv,width){
+   reset();TW.loadLevel(lv);
+   if(lv.fatigue){S.physics="advanced";S.fatigue=true;}
+   const floors=Math.ceil(lv.height/3),L=[],R=[],C=[];
+   for(let i=0;i<=floors;i++){const y=i*lv.height/floors;
+     L.push(TW.addNode(-width,y,0,i===0));R.push(TW.addNode(width,y,0,i===0));C.push(TW.addNode(0,y,0,i===0));}
+   for(let i=0;i<floors;i++){
+     TW.addMember(L[i].id,L[i+1].id,"steel");TW.addMember(R[i].id,R[i+1].id,"steel");TW.addMember(C[i].id,C[i+1].id,"steel");
+     TW.addMember(L[i].id,C[i].id,"steel");TW.addMember(C[i].id,R[i].id,"steel");
+     TW.addMember(L[i].id,C[i+1].id,"steel");TW.addMember(C[i].id,L[i+1].id,"steel");
+     TW.addMember(C[i].id,R[i+1].id,"steel");TW.addMember(R[i].id,C[i+1].id,"steel");
+   }
+   TW.addMember(L[floors].id,C[floors].id,"steel");TW.addMember(C[floors].id,R[floors].id,"steel");
+   const cost=TW.totalCost();
+   const sim=run(TW.makeSim(),lv.time+1);
+   return{cost,sim,topY:Math.max(...sim.nodes.map(n=>n.y))};
+ }
+ const byId=id=>TW.LEVELS.find(l=>l.id===id);
+ let r=refBridge(byId("b5"),"wood","wood");
+ check("reference: Wood Only passes in budget",r.sim.vehicleDone&&!r.sim.failed&&r.cost<=byId("b5").budget,
+   "cost="+r.cost+" budget="+byId("b5").budget);
+ r=refBridge(byId("b7"),"concrete","wood",5);
+ check("reference: No Steel passes in budget",r.sim.vehicleDone&&!r.sim.failed&&r.cost<=byId("b7").budget,
+   "cost="+r.cost+" budget="+byId("b7").budget);
+ r=refBridge(byId("b4"),"steel","wood");
+ check("reference: Twin Trucks (2 vehicles) passes in budget",
+   r.sim.vehicleDone&&!r.sim.failed&&r.cost<=byId("b4").budget,
+   "cost="+r.cost+" vehicles="+r.sim.weights.filter(w=>w.vehicle).length);
+ let t=refTower(byId("t4"),5);
+ check("reference: Demolition Day tower survives base blast in budget",
+   t.topY>byId("t4").height*0.8&&t.cost<=byId("t4").budget,
+   "cost="+t.cost+" topY="+t.topY.toFixed(1)+" broken="+t.sim.brokenCount);
+ t=refTower(byId("t5"),5);
+ check("reference: The Needle survives wind in budget",
+   t.topY>byId("t5").height*0.8&&t.cost<=byId("t5").budget,
+   "cost="+t.cost+" topY="+t.topY.toFixed(1)+" broken="+t.sim.brokenCount);
+ t=refTower(byId("t6"),5);
+ check("reference: 90% Base tower still standing after blast in budget",
+   t.topY>byId("t6").height*0.55&&t.cost<=byId("t6").budget,
+   "cost="+t.cost+" topY="+t.topY.toFixed(1)+" "+(t.sim.blastStats?JSON.stringify(t.sim.blastStats):""));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

@@ -129,3 +129,15 @@ the goal `GOAL.md` design notes, and Cayden's 2026-12-22 start message.
 - [x] Heat weakening in real failure capacity + solver stiffness
 - [x] Flame/ember/smoke/spark/water particles, capped pool, 2D + 3D
 - [x] Reset/rebuild clears fire; saves do not persist fire state
+
+## v1.5 — bombs + harder campaign (2026-12-26)
+
+- [x] 💣 Bomb tool (X): place charges, radius preview, click-to-detonate
+- [x] Radius + power sliders; 💥 Detonate all (D) sequential blasts
+- [x] Blast breakage by distance vs material strength; battered survivors
+- [x] Blast impulse (nodes/cars/debris), ignites nearby wood, shake/FX
+- [x] Standing verdict + % members / % base destroyed readout
+- [x] Campaign 15 levels, 💀 difficulty, all selectable, ids preserved
+- [x] Material-restricted levels enforced; twin-vehicle level
+- [x] Scripted blast/fire event levels (Demolition Day, Firebreak, 90% Base)
+- [x] Reference builds verified in budget (see DEVLOG v1.5 honesty note)

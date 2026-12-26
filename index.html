@@ -508,7 +508,7 @@ function updateFire(sim,dt,wind){
  }
  /* spread: conduction through shared nodes + radiant to nearby members.
     Wind biases spread downwind. Steel conducts fast, never ignites. */
- if(S.fireSpread){
+ if(S.fireSpread&&sim.members.some(m=>(m.temp||0)>=0.3)){
    const heats=new Map();
    const addHeat=(m,amt)=>heats.set(m,(heats.get(m)||0)+amt);
    for(const src of sim.members){
@@ -570,6 +570,7 @@ function updateFire(sim,dt,wind){
      pt.vy+=dt*(pt.kind==="smoke"?0.25:0.6);
      pt.vx+=wind*dt*0.05;
    }else if(pt.kind==="spark"||pt.kind==="water")pt.vy-=9.81*dt*0.7;
+   if(pt.kind==="shock")pt.size+=dt*22;
    pt.x+=pt.vx*dt;pt.y+=pt.vy*dt;pt.z+=pt.vz*dt;
    sim.particles[w++]=pt;
  }
@@ -583,15 +584,159 @@ function heatGlowColor(temp){
  return`rgb(255,${Math.round(lerp(150,240,clamp((t-0.85)/0.5,0,1)))},${Math.round(lerp(40,190,clamp((t-0.85)/0.5,0,1)))})`;
 }
 
+
+/* ---- bombs / demolition (Cayden 2026-12-26) ----
+   Place charges, detonate one or all (sequential). Blast breaks members
+   by distance falloff vs material strength, impulses nodes/cars/debris,
+   ignites nearby flammables, and reports how much of the structure —
+   and of its BASE — was destroyed vs whether it is still standing.
+   Cayden's fantasy: destroy 90% of the base and still stand. */
+function placeCharge(sim,x,y,z,radius,power){
+ const c={id:nextId++,x,y,z:z||0,radius:radius||S.bombRadius,power:power||S.bombPower};
+ if(sim)sim.charges.push(c);
+ S.charges.push({...c});
+ return c;
+}
+function blastDamageAt(m,dist,radius,power){
+ if(dist>=radius)return 0;
+ const fall=Math.pow(1-dist/radius,1.4);
+ return power*fall*2.0;
+}
+function memberBlastResist(m){
+ const base={wood:0.32,rope:0.18,deck:0.62,steel:1.0,cable:0.8,concrete:1.05}[m.mat]||0.5;
+ const sizeK=clamp(Math.sqrt((m.props?m.props.tension:40000)/60000),0.55,1.9);
+ return base*sizeK*(heatCapMul(m)*0.7+0.3);
+}
+function detonate(sim,charge){
+ if(!sim||!charge)return null;
+ sim.charges=sim.charges.filter(c=>c.id!==charge.id);
+ S.charges=S.charges.filter(c=>c.id!==charge.id);
+ const{x,y,z,radius,power}=charge;
+ const beforeBroken=sim.brokenCount;
+ const baseMembers=sim.members.filter(m=>Math.min(sim.byId[m.a].y,sim.byId[m.b].y)<=1.6);
+ const baseBefore=baseMembers.filter(m=>m.broken).length;
+ let destroyed=0;
+ for(const m of sim.members){
+   if(m.broken)continue;
+   const hit=distToSegment(charge,sim.byId[m.a],sim.byId[m.b]);
+   const dmg=blastDamageAt(m,hit.d,radius,power);
+   if(dmg>memberBlastResist(m)){breakMember(sim,m);destroyed++;}
+   else if(dmg>0.12){
+     /* survived but battered: permanent weakening + heat */
+     m.permDamage=clamp((m.permDamage||0)+dmg*0.35,0,1);
+     m.temp=clamp(Math.max(m.temp||0,dmg*0.9),0,1.55);
+     const fp=fireProps(m);
+     if(fp.flammable&&hit.d<radius*1.25&&(m.burn||0)<1&&!(m.wet>0)){
+       m.temp=Math.max(m.temp,fp.ignite+0.15);m.burning=true;
+     }
+   }
+   /* ignite flammables just outside the break zone too */
+   if(!m.broken&&hit.d<radius*1.35){
+     const fp=fireProps(m);
+     if(fp.flammable&&(m.burn||0)<1&&!(m.wet>0)){
+       m.temp=Math.max(m.temp||0,fp.ignite+0.12);m.burning=true;
+     }
+   }
+ }
+ const impulse=(o,massK)=>{
+   let dx=o.x-x,dy=o.y-y,dz=(o.z||0)-z;
+   const d=Math.hypot(dx,dy,dz)||0.001;
+   if(d>radius*1.7)return;
+   dx/=d;dy/=d;dz/=d;
+   const f=power*6.5*Math.pow(Math.max(0,1-d/(radius*1.7)),1.3)*massK;
+   o.vx=(o.vx||0)+dx*f;o.vy=(o.vy||0)+dy*f+Math.abs(f)*0.18;o.vz=(o.vz||0)+dz*f;
+ };
+ for(const n of sim.nodes)if(!n.pinned)impulse(n,clamp(30/Math.max(6,n.mass),0.35,1.6));
+ for(const w of sim.weights)impulse(w,clamp(900/Math.max(100,w.mass),0.25,1.8));
+ for(const d of sim.debris||[])impulse(d,1.5);
+ /* explosion visuals: fireball, smoke, sparks, shockwave ring */
+ for(let i=0;i<46;i++){
+   const a=fireRand()*Math.PI*2,r=fireRand()*radius*0.55;
+   spawnParticle(sim,"flame",x+Math.cos(a)*r,y+Math.sin(a)*r*0.8,z,
+     Math.cos(a)*3.5,2.2+fireRand()*2.5,0,0.5+fireRand()*0.5,0.34+fireRand()*0.3);
+   if(i%2===0)spawnParticle(sim,"smoke",x+Math.cos(a)*r,y+Math.sin(a)*r,z,
+     Math.cos(a)*1.6,1.4+fireRand(),0,1.8+fireRand()*1.8,0.4+fireRand()*0.4);
+   if(i%3===0)spawnParticle(sim,"spark",x,y,z,
+     Math.cos(a)*(5+fireRand()*7),Math.sin(a)*5+3,0,0.5+fireRand()*0.6,0.04);
+ }
+ spawnParticle(sim,"shock",x,y,z,0,0,0,0.55,radius);
+ sim.shake=Math.min(1.4,0.35+power*0.45+radius*0.06);
+ S.shake=sim.shake;
+ const stats={
+   destroyed,total:sim.initialMembers||sim.members.length,
+   destroyedPct:sim.initialMembers?Math.round(100*sim.brokenCount/sim.initialMembers):0,
+   baseTotal:baseMembers.length,
+   baseDestroyed:baseMembers.filter(m=>m.broken).length,
+   basePct:baseMembers.length?Math.round(100*baseMembers.filter(m=>m.broken).length/baseMembers.length):0,
+   at:sim.t};
+ sim.blastStats=stats;
+ return stats;
+}
+function detonateAll(sim){
+ if(!sim||!sim.charges.length)return 0;
+ const charges=[...sim.charges];
+ charges.forEach((c,i)=>{
+   if(i===0)detonate(sim,c);
+   else sim.pendingBlasts.push({charge:c,at:sim.t+i*0.22});
+ });
+ return charges.length;
+}
+function standingVerdict(sim){
+ if(!sim)return null;
+ const topY=sim.nodes.length?Math.max(...sim.nodes.map(n=>n.y)):0;
+ const initH=sim.initialHeight||topY;
+ const standing=initH>1?topY>initH*0.55:topY>0.5;
+ const stats=sim.blastStats;
+ return{standing,topY,initialHeight:initH,
+   destroyedPct:sim.initialMembers?Math.round(100*sim.brokenCount/sim.initialMembers):0,
+   basePct:stats?stats.basePct:0,
+   text:(standing?"🏗 STILL STANDING":"💥 COLLAPSED")+
+     ` · ${sim.initialMembers?Math.round(100*sim.brokenCount/sim.initialMembers):0}% of members destroyed`+
+     (stats&&stats.baseTotal?` · ${stats.basePct}% of base destroyed`:"")};
+}
+function updateBlasts(sim){
+ if(!sim||!sim.pendingBlasts||!sim.pendingBlasts.length)return;
+ const due=sim.pendingBlasts.filter(p=>sim.t>=p.at);
+ sim.pendingBlasts=sim.pendingBlasts.filter(p=>sim.t<p.at);
+ for(const p of due)detonate(sim,p.charge);
+}
+
 /* ---------------- Levels ---------------- */
 const LEVELS=[
- {id:"b1",kind:"bridge",name:"First Crossing",desc:"A short 12 m gap. Wood and triangles are your friends.",gap:12,budget:2600,vehicle:650,anchors:[[-2,0],[0,0],[12,0],[14,0]]},
- {id:"b2",kind:"bridge",name:"The Gorge",desc:"22 m across, heavier truck. Watch the red members — that's stress.",gap:22,budget:5200,vehicle:950,anchors:[[-2,0],[0,0],[22,0],[24,0],[0,-6],[22,-6]]},
- {id:"b3",kind:"bridge",name:"Cable Country",desc:"34 m span. Rope folds under compression — cables only pull. Use that.",gap:34,budget:9000,vehicle:1100,anchors:[[-3,0],[0,0],[34,0],[37,0],[0,7],[34,7]]},
- {id:"t1",kind:"tower",name:"Ten Storeys",desc:"Build at least 15 m tall and survive 12 s of wind.",height:15,wind:14,time:12,budget:7000,anchors:[[-4,0],[-2,0],[0,0],[2,0],[4,0]]},
- {id:"t2",kind:"tower",name:"Storm Tower",desc:"24 m tall in gusting wind. Bend mode shows where to reinforce.",height:24,wind:26,gust:true,time:15,budget:12000,anchors:[[-5,0],[-2.5,0],[0,0],[2.5,0],[5,0]]},
- {id:"t3",kind:"tower",name:"Fatigue Test",desc:"20 m tower, long gusting storm. Metal fatigue is ON — swaying slowly weakens steel.",height:20,wind:22,gust:true,time:30,fatigue:true,budget:11000,anchors:[[-5,0],[-2.5,0],[0,0],[2.5,0],[5,0]]}
+ {id:"b1",kind:"bridge",diff:1,name:"First Crossing",desc:"A short 12 m gap. Wood and triangles are your friends.",gap:12,budget:2600,vehicle:650,anchors:[[-2,0],[0,0],[12,0],[14,0]]},
+ {id:"b2",kind:"bridge",diff:2,name:"The Gorge",desc:"22 m across, heavier truck. Watch the red members — that's stress.",gap:22,budget:5200,vehicle:950,anchors:[[-2,0],[0,0],[22,0],[24,0],[0,-6],[22,-6]]},
+ {id:"t1",kind:"tower",diff:2,name:"Ten Storeys",desc:"Build at least 15 m tall and survive 12 s of wind.",height:15,wind:14,time:12,budget:7000,anchors:[[-4,0],[-2,0],[0,0],[2,0],[4,0]]},
+ {id:"b3",kind:"bridge",diff:3,name:"Cable Country",desc:"34 m span. Rope folds under compression — cables only pull. Use that.",gap:34,budget:9000,vehicle:1100,anchors:[[-3,0],[0,0],[34,0],[37,0],[0,7],[34,7]]},
+ {id:"t2",kind:"tower",diff:3,name:"Storm Tower",desc:"24 m tall in gusting wind. Bend mode shows where to reinforce.",height:24,wind:26,gust:true,time:15,budget:12000,anchors:[[-5,0],[-2.5,0],[0,0],[2.5,0],[5,0]]},
+ {id:"b4",kind:"bridge",diff:3,name:"Twin Trucks",desc:"30 m span, TWO 1.1 t trucks in convoy. The deck load never lets up.",gap:30,budget:10500,vehicle:1100,vehicles:2,anchors:[[-3,0],[0,0],[30,0],[33,0],[0,8],[30,8]]},
+ {id:"t3",kind:"tower",diff:4,name:"Fatigue Test",desc:"20 m tower, long gusting storm. Metal fatigue is ON — swaying slowly weakens steel.",height:20,wind:22,gust:true,time:30,fatigue:true,budget:11000,anchors:[[-5,0],[-2.5,0],[0,0],[2.5,0],[5,0]]},
+ {id:"b5",kind:"bridge",diff:4,name:"Wood Only",desc:"24 m, 900 kg truck, NO steel, NO concrete, NO cable. Wood, rope and deck only — triangulate or die.",gap:24,budget:4200,vehicle:900,restrict:["wood","rope","deck"],anchors:[[-2,0],[0,0],[24,0],[26,0],[0,-5],[24,-5]]},
+ {id:"b6",kind:"bridge",diff:4,name:"The Long Haul",desc:"44 m span, 1.3 t truck, tight budget. Efficiency is the whole game now.",gap:44,budget:12500,vehicle:1300,anchors:[[-3,0],[0,0],[44,0],[47,0],[0,10],[44,10]]},
+ {id:"t4",kind:"tower",diff:4,name:"Demolition Day",desc:"18 m tower — at 4 s a bomb goes off at the base. Build redundant or fall.",height:18,wind:10,time:14,budget:14500,event:{type:"blast",at:4,x:0,y:1,radius:4.2,power:1.1},anchors:[[-6,0],[-3,0],[0,0],[3,0],[6,0]]},
+ {id:"b7",kind:"bridge",diff:5,name:"No Steel, No Mercy",desc:"36 m, 1.2 t truck, steel and cable banned. Concrete arches, wood, rope — good luck.",gap:36,budget:9500,vehicle:1200,restrict:["wood","concrete","rope","deck"],anchors:[[-3,0],[0,0],[36,0],[39,0],[0,-7],[36,-7]]},
+ {id:"t5",kind:"tower",diff:5,name:"The Needle",desc:"26 m tall in 20-strength gusting wind on a lean budget. X-brace everything, wide base or fold.",height:26,wind:20,gust:true,time:18,budget:20500,anchors:[[-8,0],[-5,0],[-2.5,0],[0,0],[2.5,0],[5,0],[8,0]]},
+ {id:"b8",kind:"bridge",diff:5,name:"Firebreak",desc:"28 m span — the wooden parts catch fire as the 1 t truck crosses. Steel survives fire. Wood doesn't.",gap:28,budget:9500,vehicle:1000,event:{type:"fire",at:2.5},anchors:[[-3,0],[0,0],[28,0],[31,0],[0,8],[28,8]]},
+ {id:"t6",kind:"tower",diff:5,name:"90% Base",desc:"22 m tower and a BIG base blast at 4 s. Cayden's challenge: lose most of the base, still stand.",height:22,wind:4,gust:false,time:16,budget:19500,event:{type:"blast",at:4,x:0,y:1,radius:4.6,power:1.0},anchors:[[-8,0],[-5,0],[-2.5,0],[0,0],[2.5,0],[5,0],[8,0]]},
+ {id:"b9",kind:"bridge",diff:5,name:"Final Span",desc:"50 m, 1.1 t truck, brutal budget. Everything you know, all at once.",gap:50,budget:14500,vehicle:1100,anchors:[[-3,0],[0,0],[50,0],[53,0],[0,12],[50,12]]}
 ];
+function canUseMaterial(mat){
+ if(S.level&&S.level.restrict)return S.level.restrict.includes(mat);
+ return true;
+}
+function updateLevelEvent(sim){
+ if(!sim||sim.eventDone||!S.level||!S.level.event)return;
+ const ev=S.level.event;
+ if(sim.t<ev.at)return;
+ sim.eventDone=true;
+ if(ev.type==="blast"){
+   detonate(sim,{id:-1,x:ev.x||0,y:ev.y||1,z:0,radius:ev.radius||4,power:ev.power||1});
+   toast("💥 BOOM — base blast! Still standing?",4500);
+ }else if(ev.type==="fire"){
+   let n=0;
+   for(const m of sim.members)if(m.mat==="wood"||m.mat==="rope"){igniteMember(sim,m);n++;}
+   toast(n?"🔥 The wood caught fire!":"🔥 Fire event — nothing flammable to burn. Smart.",4500);
+ }
+}
 
 /* ---------------- State ---------------- */
 let nextId=1;
@@ -603,6 +748,7 @@ const S={
  stressView:true, grid:true, snap:true, gridSize:0.5, symmetry:false, symX:0,
  wind:0, gust:false, collision:false, weightMass:400, carMass:900,
  fireSpread:true, fireIntensity:1,
+ bombRadius:3,bombPower:1,charges:[],hover:null,shake:0,
  paused:false, timeScale:1, selObject:null,
  steel:"carbon", section:"hollowSquare", dia:null,
  layerZ:0, repeatCount:4, repeatH:3,
@@ -674,10 +820,17 @@ function makeSim(){
    mass:w.mass,r:w.r||(w.kind==="car"?0.85:0.55),kind:w.kind||"weight",
    vehicle:!!w.vehicle,grounded:false}));
  if(S.level&&S.level.kind==="bridge"){
-   weights.push({id:-99,x:-7,y:1.0,z:0,vx:0,vy:0,vz:0,mass:S.level.vehicle,r:0.85,kind:"car",vehicle:true,grounded:false});
+   const nv=S.level.vehicles||1;
+   for(let i=0;i<nv;i++)
+     weights.push({id:-99-i,x:-7-i*7,y:1.0,z:0,vx:0,vy:0,vz:0,mass:S.level.vehicle,r:0.85,kind:"car",vehicle:true,grounded:false});
  }
  const ropes=(S.ropes||[]).map(r=>({id:r.id,objId:r.objId,nodeId:r.nodeId,rest:r.rest}));
- return{nodes,byId,members,weights,ropes,debris:[],grab:null,torch:null,water:null,particles:[],t:0,failed:false,vehicleDone:false,brokenCount:0};
+ return{nodes,byId,members,weights,ropes,debris:[],grab:null,torch:null,water:null,particles:[],
+ charges:(S.charges||[]).map(c=>({...c})),pendingBlasts:[],blastStats:null,shake:0,
+ initialMembers:members.length,
+ initialHeight:nodes.length?Math.max(...nodes.map(n=>n.y)):0,
+ initialBase:members.filter(m=>Math.min(byId[m.a].y,byId[m.b].y)<=1.6).length,
+ eventDone:false,t:0,failed:false,vehicleDone:false,brokenCount:0};
 }
 /* ---- live test abuse: grab spring, ropes to objects, spawning ---- */
 function spawnObject(kind,x,y,z,mass){
@@ -767,6 +920,8 @@ function simStep(sim,dt,opts){
  const gust=opts.gust!==undefined?opts.gust:S.gust;
  const collision=opts.collision!==undefined?opts.collision:S.collision;
  updateFire(sim,dt,wind);
+ updateBlasts(sim);
+ updateLevelEvent(sim);
  for(let s=0;s<substeps;s++){
   sim.t+=h;
   const gustMul=gust?(0.55+0.75*Math.max(0,Math.sin(sim.t*0.9)+0.45*Math.sin(sim.t*2.7+1.3))):1;
@@ -966,10 +1121,10 @@ function simStep(sim,dt,opts){
     m.stiffMul=Math.max(0.06,1-m.bendDamage*0.92);
   }
  }
- const veh=sim.weights.find(w=>w.vehicle);
- if(veh&&S.level&&S.level.kind==="bridge"){
-   if(veh.x>S.level.gap+5&&veh.y>-2)sim.vehicleDone=true;
-   if(veh.y<-10)sim.failed=true;
+ const vehs=sim.weights.filter(w=>w.vehicle);
+ if(vehs.length&&S.level&&S.level.kind==="bridge"){
+   if(vehs.every(v=>v.x>S.level.gap+5&&v.y>-2))sim.vehicleDone=true;
+   if(vehs.some(v=>v.y<-10))sim.failed=true;
  }
  return sim;
 }
@@ -1096,6 +1251,10 @@ function stressColor(r){
 }
 function draw(){
  ctx.setTransform(DPR,0,0,DPR,0,0);
+ if(S.shake>0.01){
+   ctx.translate((Math.random()-0.5)*S.shake*16,(Math.random()-0.5)*S.shake*13);
+   S.shake*=0.88;
+ }
  const grad=ctx.createLinearGradient(0,0,0,VH);
  grad.addColorStop(0,"#16202e");grad.addColorStop(0.7,"#10151d");grad.addColorStop(1,"#0b0f16");
  ctx.fillStyle=grad;ctx.fillRect(0,0,VW,VH);
@@ -1290,11 +1449,31 @@ function draw(){
      }else if(pt.kind==="smoke"){
        ctx.fillStyle=`rgba(120,125,135,${0.20*lifeK})`;
        ctx.beginPath();ctx.arc(sp.x,sp.y,r,0,7);ctx.fill();
+     }else if(pt.kind==="shock"){
+       ctx.strokeStyle=`rgba(255,220,170,${0.75*lifeK})`;ctx.lineWidth=3.5;
+       ctx.beginPath();ctx.arc(sp.x,sp.y,pt.size*sp.scale,0,7);ctx.stroke();
      }else if(pt.kind==="water"){
        ctx.strokeStyle="rgba(90,180,255,.8)";ctx.lineWidth=2;
        ctx.beginPath();ctx.moveTo(sp.x,sp.y);ctx.lineTo(sp.x-pt.vx*3,sp.y-pt.vy*3);ctx.stroke();
      }
    }
+ }
+ /* placed bomb charges + blast radius preview */
+ const chargeList=sim?(sim.charges||[]):(S.charges||[]);
+ for(const c of chargeList){
+   const cp=project(c);
+   ctx.strokeStyle="rgba(255,70,50,.55)";ctx.lineWidth=1.8;ctx.setLineDash([7,6]);
+   ctx.beginPath();ctx.arc(cp.x,cp.y,c.radius*cp.scale,0,7);ctx.stroke();ctx.setLineDash([]);
+   ctx.fillStyle="#20242c";ctx.beginPath();ctx.arc(cp.x,cp.y,11,0,7);ctx.fill();
+   ctx.strokeStyle="#ff5040";ctx.lineWidth=2;ctx.stroke();
+   ctx.font="13px system-ui";ctx.textAlign="center";ctx.textBaseline="middle";
+   ctx.fillText("💣",cp.x,cp.y+1);
+ }
+ if(S.tool==="bomb"&&S.hover){
+   const hp=project(S.hover);
+   ctx.strokeStyle="rgba(255,120,60,.8)";ctx.lineWidth=2;ctx.setLineDash([5,5]);
+   ctx.beginPath();ctx.arc(hp.x,hp.y,S.bombRadius*hp.scale,0,7);ctx.stroke();ctx.setLineDash([]);
+   ctx.font="16px system-ui";ctx.textAlign="center";ctx.fillText("💣",hp.x,hp.y);
  }
  /* blowtorch flame cone + bright cutting spot */
  if(sim&&sim.torch){
@@ -1418,6 +1597,7 @@ function updateHUD(){
  if(S.testing&&S.sim){
    lines.push(`⏱ ${S.sim.t.toFixed(1)} s${S.paused?" · ⏸ paused":""}${S.timeScale!==1?" · "+S.timeScale+"×":""} · broken: ${S.sim.brokenCount}`);
    if(S.stressView)lines.push(`<span class="legend">stress <span class="grad"></span> safe→fail</span>`);
+   if(S.sim.blastStats)lines.push(`<b>${standingVerdict(S.sim).text}</b>`);
  }
  if(S.advanced)lines.push(`${S.physics} physics · ${S.failure} failure${S.fatigue?" · fatigue on":""}`);
  const html=lines.join("<br>");
@@ -1683,6 +1863,22 @@ cv.addEventListener("pointerdown",e=>{
    }
    refreshUI();return;
  }
+ /* ---- bomb tool (v1.5): place charges, click charge to detonate ---- */
+ if(S.tool==="bomb"){
+   if(!S.testing){startTest();toast("💣 Test running — click to place charges, click a charge to blow it");}
+   const gw=S.dim===2?unproject2(sx,sy):w;
+   const hitCharge=(S.sim.charges||[]).find(c=>{
+     const sp=project(c);return Math.hypot(sp.x-sx,sp.y-sy)<26;});
+   if(hitCharge){
+     const stats=detonate(S.sim,hitCharge);
+     const v=standingVerdict(S.sim);
+     toast("💥 "+(v?v.text:""),5200);
+   }else{
+     placeCharge(S.sim,gw.x,Math.max(gw.y,terrainHeight(gw.x)+0.2),gw.z||0);
+     toast(`💣 Charge placed (r=${S.bombRadius} m) — place more, click one to detonate, or 💥 Detonate all`);
+   }
+   drag={type:"bombClick"};refreshUI();return;
+ }
  /* ---- fire tools (v1.4): ignite / blowtorch / water ---- */
  if(S.tool==="ignite"||S.tool==="torch"||S.tool==="water"){
    if(!S.testing){startTest();toast(S.tool==="ignite"?"🔥 Test running — click wood to set it ablaze!"
@@ -1733,6 +1929,7 @@ cv.addEventListener("pointerdown",e=>{
    if(S.tool==="delete"){pushUndo();deleteLiveAt(sx,sy);refreshUI();return;}
    if(S.tool==="member"||S.tool==="deck"){
      const mat=S.tool==="deck"?"deck":S.material;
+     if(!canUseMaterial(mat)){toast("🚫 "+MATERIALS[mat].name+" is banned in this level");refreshUI();return;}
      const start=pickNode(sx,sy,34)||liveAddNode(w);
      drag={type:"liveMember",start,mat,preview:[S.sim.byId[start.id]||start,w]};
      return;
@@ -1755,6 +1952,7 @@ cv.addEventListener("pointerdown",e=>{
    S.selected=new Set([n.id]);
  }else if(S.tool==="member"||S.tool==="deck"){
    const mat=S.tool==="deck"?"deck":S.material;
+   if(!canUseMaterial(mat)){toast("🚫 "+MATERIALS[mat].name+" is banned in this level — allowed: "+S.level.restrict.join(", "));refreshUI();return;}
    const start=pickNode(sx,sy)||findOrCreateNode(w);
    drag={type:"member",start,mat,preview:[start,w],moved:false};
  }else if(S.tool==="line"||S.tool==="parabola"){
@@ -1789,6 +1987,7 @@ cv.addEventListener("pointerdown",e=>{
 });
 cv.addEventListener("pointermove",e=>{
  if(pointers.has(e.pointerId))pointers.set(e.pointerId,{x:e.offsetX,y:e.offsetY});
+ S.hover=S.dim===2?unproject2(e.offsetX,e.offsetY):unproject3(e.offsetX,e.offsetY);
  if(!drag)return;
  const sx=e.offsetX,sy=e.offsetY,w=screenToWorld(sx,sy);
  if(drag.type==="pinch"&&pointers.size===2){
@@ -2048,7 +2247,8 @@ const ADV_TOOLS=[
 ];
 const HELL_TOOLS=[
  ["grab","🖐 Grab & pull"],["car","🚗 Car"],["weight","🏋 Weight"],["rope","🪢 Rope"],
- ["ignite","🔥 Ignite (F)"],["torch","♨ Blowtorch (B)"],["water","💧 Water (W)"]
+ ["ignite","🔥 Ignite (F)"],["torch","♨ Blowtorch (B)"],["water","💧 Water (W)"],
+ ["bomb","💣 Bomb (X)"]
 ];
 function buildTools(){
  const nav=$("#tools");
@@ -2118,7 +2318,8 @@ function buildTools(){
    car:"Tap to drop a car. Stack them, rope one underneath, or raise its weight slowly while it sits there.",
    ignite:"Click/drag across members to set them ablaze. Wood and rope burn, thin, weaken and crumble; fire spreads to neighbours. Steel only heats and glows.",
    torch:"Hold on a member to blowtorch it: heats fast, steel glows and loses strength, hold long enough to cut through. Drag to move the flame.",
-   water:"Hold to spray water: douses flames and cools hot members in the spray. Wet wood won't re-ignite for a few seconds."
+   water:"Hold to spray water: douses flames and cools hot members in the spray. Wet wood won't re-ignite for a few seconds.",
+   bomb:"Click to place a charge (radius preview shown). Click a placed charge to detonate it, or 💥 Detonate all in the test panel for sequential blasts. Adjust radius/power there. Destroy 90% of the base and still stand?"
  };
  $("#hint").textContent=S.testing?(S.paused?"⏸ Paused: stack cars, rope one underneath, grab & pull, delete members — then resume."
    :"Testing — no lockout! Grab & pull, stack cars, rope, delete, pause. ⏹ Build when done."):(hints[S.tool]||"");
@@ -2227,6 +2428,15 @@ function buildTestBar(){
    <button id="tbWater">💧 Water</button>
    <button id="tbDouse">🧯 Douse all</button>
   </div>
+  <div class="row">
+   <button id="tbBomb">💣 Bomb</button>
+   <button id="tbDetonate">💥 Detonate all (D)</button>
+   <span class="val">r</span><input type="range" id="tbBombR" min="10" max="90" value="${Math.round(S.bombRadius*10)}" style="width:74px">
+   <span class="val" id="tbBombRVal">${S.bombRadius.toFixed(1)}m</span>
+   <span class="val">pow</span><input type="range" id="tbBombP" min="25" max="300" value="${Math.round(S.bombPower*100)}" style="width:64px">
+   <span class="val" id="tbBombPVal">${S.bombPower.toFixed(2)}×</span>
+  </div>
+  ${S.sim&&S.sim.blastStats?`<div style="margin-top:5px;font-weight:700">${standingVerdict(S.sim).text}</div>`:""}
   ${sel?`<div class="row"><span>${sel.kind==="car"?"🚗":"🏋"} <b id="tbMassVal">${sel.mass} kg</b></span>
    <button id="tbMinus">−</button>
    <input type="range" id="tbMass" min="50" max="12000" step="50" value="${Math.min(12000,sel.mass)}">
@@ -2242,6 +2452,14 @@ function buildTestBar(){
  $("#tbTorch").onclick=()=>{S.tool="torch";toast("♨ Hold on a member — steel glows, weakens, then cuts");refreshUI();};
  $("#tbWater").onclick=()=>{S.tool="water";toast("💧 Hold to spray water on the fire");refreshUI();};
  $("#tbDouse").onclick=()=>{const n=douseAll(S.sim);toast(n?"🧯 Doused "+n+" hot/burning member(s)":"Nothing burning");refreshUI();};
+ $("#tbBomb").onclick=()=>{S.tool="bomb";toast("💣 Click to place charges — click a charge to detonate it");refreshUI();};
+ $("#tbDetonate").onclick=()=>{
+   if(!S.sim||!S.sim.charges.length){toast("Place a charge first (💣 Bomb tool)");return;}
+   const n=detonateAll(S.sim);
+   setTimeout(()=>{const v=standingVerdict(S.sim);if(v)toast("💥 "+n+" charge(s) — "+v.text,6000);refreshUI();},n*240+500);
+   refreshUI();};
+ $("#tbBombR").oninput=e=>{S.bombRadius=e.target.value/10;$("#tbBombRVal").textContent=S.bombRadius.toFixed(1)+"m";};
+ $("#tbBombP").oninput=e=>{S.bombPower=e.target.value/100;$("#tbBombPVal").textContent=S.bombPower.toFixed(2)+"×";};
  if(sel){
    const apply=v=>{setObjectMass(sel.id,v);$("#tbMassVal").textContent=sel.mass+" kg";};
    $("#tbMass").oninput=e=>apply(+e.target.value);
@@ -2277,23 +2495,23 @@ function refreshUI(){
  $("#advToggle").classList.toggle("on",S.advanced);
 }
 function clearStructure(keepAnchors){
- S.members=[];S.weights=[];S.ropes=[];S.selObject=null;
+ S.members=[];S.weights=[];S.ropes=[];S.charges=[];S.selObject=null;
  S.nodes=keepAnchors?S.nodes.filter(n=>n.pinned):[];
  S.selected.clear();S.selMembers.clear();stopTest();
 }
 function loadLevel(level){
  S.mode="levels";S.level=level;S.dim=2;
- S.nodes=[];S.members=[];S.weights=[];S.ropes=[];undoStack=[];redoStack=[];
+ S.nodes=[];S.members=[];S.weights=[];S.ropes=[];S.charges=[];undoStack=[];redoStack=[];
  for(const[x,y]of level.anchors)addNode(x,y,0,true);
  if(level.kind==="bridge"){
    S.cam.x=level.gap/2;S.cam.y=2;S.cam.scale=clamp(VW/(level.gap+16),16,40);
    S.wind=0;S.gust=false;
-   toast(`${level.name}: build a road deck across, then ▶ Test. Budget $${level.budget.toLocaleString()}`);
+   toast(`${level.name} ${"💀".repeat(level.diff||1)}: build a road deck across, then ▶ Test. Budget $${level.budget.toLocaleString()}${level.restrict?" · allowed: "+level.restrict.join(", "):""}`,4200);
  }else{
    S.cam.x=0;S.cam.y=level.height/2;S.cam.scale=clamp(VH/(level.height+10),14,36);
    S.wind=level.wind;S.gust=!!level.gust;
    if(level.fatigue){S.fatigue=true;S.physics="advanced";S.advanced=true;}
-   toast(`${level.name}: reach ${level.height} m, survive ${level.time} s of wind`);
+   toast(`${level.name} ${"💀".repeat(level.diff||1)}: reach ${level.height} m, survive ${level.time} s of wind${level.event?" — ⚠ "+level.event.type+" event mid-test":""}`,4200);
  }
  S.result=null;stopTest();refreshUI();
 }
@@ -2305,7 +2523,7 @@ function loadSandbox(){
 }
 function loadExample(kind,silent){
  pushUndo();
- S.nodes=[];S.members=[];S.weights=[];S.ropes=[];
+ S.nodes=[];S.members=[];S.weights=[];S.ropes=[];S.charges=[];
  if(kind==="bridge"){
    const span=16,n=8;
    const bot=[],top=[];
@@ -2408,7 +2626,7 @@ function serializeStructure(name){
 function loadStructure(d){
  if(!d||d.app!=="TrussWorks"||!Array.isArray(d.nodes))throw new Error("not a TrussWorks structure");
  pushUndo();
- S.nodes=d.nodes;S.members=d.members||[];S.weights=d.weights||[];S.ropes=d.ropes||[];
+ S.nodes=d.nodes;S.members=d.members||[];S.weights=d.weights||[];S.ropes=d.ropes||[];S.charges=[];
  S.dim=d.dim||2;S.level=null;S.mode="sandbox";
  nextId=1+Math.max(0,...S.nodes.map(n=>n.id),...S.members.map(m=>m.id));
  if(d.settings){S.physics=d.settings.physics||"simple";S.failure=d.settings.failure||"snap";
@@ -2452,7 +2670,24 @@ function importCode(code){
 function openModal(id){$("#"+id).classList.add("show")}
 function closeModal(id){$("#"+id).classList.remove("show")}
 $$(".modal").forEach(m=>m.addEventListener("click",e=>{if(e.target===m)m.classList.remove("show")}));
-const DEVLOG=`v1.4 — fire & heat destruction sandbox (2026-12-26)
+const DEVLOG=`v1.5 — bombs + harder campaign (2026-12-26)
+• 💣 Bomb tool (X): click to place charges (blast-radius preview circle),
+  click a charge to detonate it, 💥 Detonate all / D for sequential
+  blasts. Radius + power sliders in the test panel.
+• Blast breaks members by distance vs material strength (wood/rope easy,
+  steel/concrete resist small charges), battered survivors are permanently
+  weakened + heated, nearby wood ignites, nodes/cars/debris get launched,
+  fireball/smoke/sparks/shockwave + screen shake.
+• Redundancy verdict in HUD + test panel after a blast: STILL STANDING or
+  COLLAPSED, % of members destroyed, % of BASE destroyed — chase Cayden's
+  50% / 90% base-destruction-and-still-standing challenge.
+• Campaign expanded 6 → 15 levels, easy → brutal, 💀 difficulty shown,
+  ALL selectable (no locking): twin trucks, wood-only, no-steel,
+  demolition-survival (scripted base blast), firebreak (scripted fire),
+  the Needle wind tower, 90% Base, 50 m Final Span. Material restrictions
+  enforced; existing level ids/progress preserved.
+
+v1.4 — fire & heat destruction sandbox (2026-12-26)
 • New tools in "Give it hell" + test panel: 🔥 Ignite (F, click/drag across
   members), ♨ Blowtorch (B, hold on a member), 💧 Water (W, hold to spray),
   🧯 Douse all. Touch works; tools auto-start the test.
@@ -2590,12 +2825,16 @@ const HELP=`<h3>The loop</h3>
 <p>During a test you can still do almost everything: <b>🖐 Grab &amp; pull</b> anything with a spring to your mouse/finger, drop and <b>stack 🚗 cars</b>, select a car and slide its weight up slowly, <b>⏸ pause time</b> and rope a car underneath the bridge before resuming, delete members live, even add new ones. By default only walls/terrain and the road deck collide — turn on <b>Full collision</b> in ⚙ Advanced → Test if you want every member solid.</p>
 <h3>Fire &amp; destruction 🔥</h3>
 <p><b>🔥 Ignite (F)</b> click/drag across members to set them ablaze — wood, rope and deck burn, thin, weaken, sag and crumble; fire spreads to neighbours (wind pushes it). <b>♨ Blowtorch (B)</b> hold on a member: steel glows, loses strength as it heats, and cuts through if you hold it long enough. <b>💧 Water (W)</b> hold to spray and douse, or 🧯 Douse all in the test panel. Concrete won't burn, heat just spalls it slowly. Fire spread + intensity live in ⚙ Advanced → Test.</p>
+<h3>Bombs 💣</h3>
+<p><b>💣 Bomb (X)</b> click to place charges — the dashed circle is the blast radius (adjust radius/power in the test panel). Click a placed charge to detonate it, or <b>💥 Detonate all (D)</b> for sequential blasts. After a blast the HUD reports <b>STILL STANDING / COLLAPSED</b>, % of members destroyed and <b>% of base destroyed</b> — build something so redundant it survives losing 90% of its base. Blasts also ignite nearby wood.</p>
+<h3>Levels 💀</h3>
+<p>15 levels, easy → brutal (💀 = difficulty), all selectable — nothing is locked. Late levels ban materials, send twin trucks, set your wood on fire mid-crossing, or blow up your tower base mid-test. Stars grade budget efficiency.</p>
 <h3>Advanced (⚙ top right)</h3>
 <p>Simple vs advanced physics toggle, bend/snap, metal fatigue, West Point-style steel types + cross-sections + diameter, symmetry, grid/snap, repeat floors, wind, weights, collision. Simple mode stays clean until you ask for more.</p>
 <h3>Saving</h3>
 <p>💾 Saves: 8 slots in this browser plus export/import files and codes. Browser storage can be erased — export anything you love.</p>
 <h3>Keys</h3>
-<p><b>G</b> grid on/off · <b>F</b> ignite · <b>B</b> blowtorch · <b>W</b> water · <b>A</b> anchor/unanchor selected nodes · Ctrl+Z undo · Ctrl+Y redo · Ctrl+C/V copy/paste · tap <b>Space</b> pause, hold Space+drag pan · right-drag pan/orbit · scroll/pinch zoom. 👆 Select never pans — click things, or drag a box around them. Broken members stay as debris; they never vanish.</p>`;
+<p><b>G</b> grid on/off · <b>F</b> ignite · <b>B</b> blowtorch · <b>W</b> water · <b>X</b> bomb · <b>D</b> detonate all · <b>A</b> anchor/unanchor selected nodes · Ctrl+Z undo · Ctrl+Y redo · Ctrl+C/V copy/paste · tap <b>Space</b> pause, hold Space+drag pan · right-drag pan/orbit · scroll/pinch zoom. 👆 Select never pans — click things, or drag a box around them. Broken members stay as debris; they never vanish.</p>`;
 const TUTORIAL=[
  ["Welcome to TrussWorks 🏗","You build bridges and skyscrapers out of nodes and members, then test them until they break — or don't. Triangles are strong. Rectangles fold. That's basically engineering."],
  ["Build","Pick a material on the left, then drag on the canvas to place a member. Drag from an existing joint to connect to it. The 🛣 Road tool lays deck the truck can drive on."],
@@ -2667,9 +2906,9 @@ function buildLevels(){
  for(const lv of LEVELS){
    const p=progress[lv.id];
    const b=document.createElement("button");b.className="levelCard";
-   b.innerHTML=`<div class="t">${lv.kind==="bridge"?"🌉":"🏢"} ${lv.name}</div>
+   b.innerHTML=`<div class="t">${lv.kind==="bridge"?"🌉":"🏢"} ${lv.name} <span title="difficulty">${"💀".repeat(lv.diff||1)}</span></div>
      <div class="stars">${p?"★".repeat(p.stars)+"☆".repeat(3-p.stars):"☆☆☆"}</div>
-     <div class="d">${lv.desc}<br>Budget $${lv.budget.toLocaleString()}${p?` · best $${p.cost.toLocaleString()}`:""}</div>`;
+     <div class="d">${lv.desc}<br>Budget $${lv.budget.toLocaleString()}${lv.restrict?" · allowed: "+lv.restrict.join(", "):""}${lv.event?" · ⚠ "+lv.event.type+" event":""}${p?` · best $${p.cost.toLocaleString()}`:""}</div>`;
    b.onclick=()=>{closeModal("levelsModal");loadLevel(lv);};
    grid.append(b);
  }
@@ -2680,10 +2919,15 @@ window.addEventListener("keydown",e=>{
  if(typing)return;
  if(e.key.toLowerCase()==="g"&&!e.ctrlKey&&!e.metaKey){
    S.grid=!S.grid;toast("Grid "+(S.grid?"on":"off"));refreshUI();return;}
- if(!e.ctrlKey&&!e.metaKey&&["f","b","w"].includes(e.key.toLowerCase())){
-   S.tool={f:"ignite",b:"torch",w:"water"}[e.key.toLowerCase()];
+ if(!e.ctrlKey&&!e.metaKey&&e.key.toLowerCase()==="d"&&S.testing&&S.sim&&S.sim.charges.length){
+   const n=detonateAll(S.sim);
+   setTimeout(()=>{const v=standingVerdict(S.sim);if(v)toast("💥 "+n+" charge(s) — "+v.text,5600);refreshUI();},n*240+400);
+   refreshUI();return;}
+ if(!e.ctrlKey&&!e.metaKey&&["f","b","w","x"].includes(e.key.toLowerCase())){
+   S.tool={f:"ignite",b:"torch",w:"water",x:"bomb"}[e.key.toLowerCase()];
    toast(S.tool==="ignite"?"🔥 Ignite tool — click a member to set it ablaze"
      :S.tool==="torch"?"♨ Blowtorch — hold on a member to heat/cut it"
+     :S.tool==="bomb"?"💣 Bomb — click to place a charge, click it again to detonate (D = all)"
      :"💧 Water — hold to douse flames");
    refreshUI();return;}
  if(e.key.toLowerCase()==="a"&&!e.ctrlKey&&!e.metaKey&&S.selected.size){
@@ -2778,7 +3022,8 @@ globalThis.TrussWorks={S,MATERIALS,STEELS,SECTIONS,LEVELS,memberProps,bucklingFa
  memberForce,memberTangentEA,memberFlex,memberCurvePoint,FLEX_COEFF,spawnDebris,project,
  startTest,stopTest,togglePause,deleteLiveAt,liveAddMember,liveAddNode,
  FIRE_PROPS,PARTICLE_CAP,heatCapMul,heatStiffMul,igniteMember,douseMember,douseAll,
- setTorch,setWater,updateFire,heatGlowColor};
+ setTorch,setWater,updateFire,heatGlowColor,
+ placeCharge,detonate,detonateAll,standingVerdict,blastDamageAt,memberBlastResist,canUseMaterial};
 </script>
 </body>
 </html>

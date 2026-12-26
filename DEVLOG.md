@@ -1,5 +1,50 @@
 # TrussWorks dev log
 
+## v1.5 — bombs/demolition + harder campaign (2026-12-26)
+
+Cayden: bombs to "blow up parts of your structure to see if it can still
+stand... destroy like 90% of its base structure and it'll still be
+standing", plus levels "much much harder at the end... hard to find a
+challenge for me".
+
+### Bombs
+
+- 💣 Bomb tool (X, touch): click places a charge with radius preview,
+  click a charge detonates it, 💥 Detonate all / D = sequential blasts
+  (0.22 s apart). Radius (1–9 m) + power (0.25–3×) sliders in test panel.
+- Blast: member breakage by distance falloff vs material resistance
+  (wood/rope easy, deck mid, steel/cable/concrete resist small charges,
+  scaled by member size + heat damage); survivors battered (permanent
+  weakening + heating); nearby flammables ignite (ties into v1.4 fire);
+  radial impulse to nodes/cars/weights/debris; fireball/smoke/sparks/
+  shockwave ring particles; screen shake scaled by power/radius.
+- Redundancy verdict (HUD + test panel): STILL STANDING / COLLAPSED,
+  % members destroyed, % of base members destroyed.
+
+### Campaign: 6 → 15 levels
+
+Ordered easy→brutal with 💀 difficulty 1–5 in level select, all
+selectable (no hard locking), existing ids b1–b3/t1–t3 + progress kept.
+New: Twin Trucks (2 vehicles), Wood Only (material restriction),
+The Long Haul 44 m, Demolition Day (scripted base blast), No Steel No
+Mercy, The Needle (26 m, gusting wind), Firebreak (scripted fire event),
+90% Base (scripted big base blast), Final Span 50 m.
+Material restrictions enforced in editor; multi-vehicle win/lose;
+scripted blast/fire level events.
+
+### Verification (honest)
+
+Headless reference builds pass in budget for: Wood Only, No Steel,
+Twin Trucks, Demolition Day, The Needle, 90% Base (tests), plus earlier
+manual reference runs for b1/b2/b3/b5/b6/b8/t1/t2/t3/t4 (all crossed/
+stood; some reference costs above budget on towers = leaner designs
+needed for stars, budgets kept from v1.0 there). Final Span (b9) is
+tuned by estimate: reference truss/cable-stayed designs crossed but
+broke members, so budget/vehicle were eased (50 m, 1.1 t, $14,500);
+Cayden's playtest is the real verdict. Wind/blast thresholds are sharp
+in this physics — late levels were tuned down from first drafts that
+collapsed reference towers.
+
 ## v1.4 — fire & heat destruction sandbox (2026-12-26)
 
 Cayden: "add some kind of way to set a bridge or structure ablaze and the
