@@ -243,7 +243,7 @@ function bucklingFactor(m,len,props,advanced){
    compliance in series adds the slight joint give. */
 function flexParams(m,forceSign){
  const cap=Math.max(1,forceSign>=0?m.props.tension:m.props.compression);
- const ea=Math.max(1,m.props.ea*m.stiffMul);
+ const ea=Math.max(1,m.props.ea*m.stiffMul*(typeof heatStiffMul==="function"?heatStiffMul(m):1));
  const eps0=Math.max(1e-5,1.2*cap/ea);
  return{cap,ea,eps0};
 }
@@ -291,7 +291,8 @@ function memberFlex(m,a,b){
  const rest=Math.max(0.05,m.rest||len);
  const ratio=Math.max(0,isFinite(m.ratioSmooth)&&m.ratioSmooth>0?m.ratioSmooth:(m.ratio||0));
  const force=isFinite(m.force)?m.force:(m.loadSign?m.loadSign*ratio:0);
- const coeff=FLEX_COEFF[m.mat]!==undefined?FLEX_COEFF[m.mat]:0.4;
+ let coeff=FLEX_COEFF[m.mat]!==undefined?FLEX_COEFF[m.mat]:0.4;
+ coeff*=1+(m.burn||0)*1.6+Math.max(0,(m.temp||0)-0.35)*0.9; /* burning/hot members sag more */
  const advanced=m.physics?m.physics==="advanced":
    (typeof S!=="undefined"&&S.physics==="advanced");
  const modeScale=advanced?1.15:0.8; /* simple still flexes, advanced a bit more */
@@ -342,6 +343,246 @@ function memberCurvePoint(a,b,flex,t){
         z:lerp(a.z||0,b.z||0,t)+(flex?flex.z:0)*shape};
 }
 
+
+/* ---- fire / heat destruction sandbox (Cayden 2026-12-26) ----
+   Game-scaled thermal model, not CFD/FEA. temp is normalized:
+   ~0.35 = wood ignition, ~0.75 = steel has lost about half its yield
+   strength (real steel does that around 600C), 1.0 = bright orange,
+   1.35+ = blowtorch cutting heat. burn = fuel consumed 0..1.
+   Heat weakening feeds the real failure calc (capacity) and solver
+   stiffness, so a loaded burning beam sags more, then crumbles. */
+const FIRE_PROPS={
+ wood:{flammable:1,ignite:0.35,burnRate:0.034,burnTemp:0.78,conduct:0.10,cool:0.035},
+ rope:{flammable:1,ignite:0.30,burnRate:0.11,burnTemp:0.72,conduct:0.08,cool:0.05},
+ deck:{flammable:0.7,ignite:0.45,burnRate:0.017,burnTemp:0.80,conduct:0.09,cool:0.03},
+ steel:{flammable:0,ignite:9,burnRate:0,burnTemp:0,conduct:0.22,cool:0.028},
+ cable:{flammable:0,ignite:9,burnRate:0,burnTemp:0,conduct:0.18,cool:0.04},
+ concrete:{flammable:0,ignite:9,burnRate:0,burnTemp:0,conduct:0.05,cool:0.02}
+};
+const PARTICLE_CAP=900;
+function fireProps(m){return FIRE_PROPS[m.mat]||FIRE_PROPS.wood;}
+function smoothstep(a,b,x){const t=clamp((x-a)/(b-a),0,1);return t*t*(3-2*t);}
+/* capacity multiplier from heat/burn damage: 1 = full strength */
+function heatCapMul(m){
+ const temp=m.temp||0,burn=m.burn||0,perm=m.permDamage||0;
+ let mul=1;
+ if(m.mat==="wood"||m.mat==="rope")mul=Math.pow(Math.max(0,1-burn),1.25);
+ else if(m.mat==="deck")mul=Math.pow(Math.max(0,1-burn*0.9),1.15)*(1-0.25*smoothstep(0.4,1,temp));
+ else if(m.mat==="steel")mul=1-0.72*smoothstep(0.32,1.05,temp);
+ else if(m.mat==="cable")mul=1-0.55*smoothstep(0.35,1.05,temp);
+ else if(m.mat==="concrete")mul=(1-0.6*(m.heatDamage||0))*(1-0.18*smoothstep(0.5,1.1,temp));
+ mul*=1-0.35*clamp(perm,0,1);
+ return clamp(mul,0.02,1);
+}
+function heatStiffMul(m){
+ const temp=m.temp||0,burn=m.burn||0;
+ let mul=1;
+ if(m.mat==="wood"||m.mat==="rope"||m.mat==="deck")mul=Math.pow(Math.max(0.02,1-burn),1.1);
+ else if(m.mat==="steel"||m.mat==="cable")mul=1-0.55*smoothstep(0.32,1.05,temp);
+ else if(m.mat==="concrete")mul=1-0.45*(m.heatDamage||0);
+ return clamp(mul,0.03,1);
+}
+function findSimMember(sim,idOrMember){
+ if(!sim)return null;
+ if(idOrMember&&typeof idOrMember==="object")return idOrMember;
+ return sim.members.find(m=>m.id===idOrMember)||null;
+}
+function igniteMember(sim,idOrMember){
+ const m=findSimMember(sim,idOrMember);
+ if(!m||m.broken)return false;
+ const fp=fireProps(m);
+ m.temp=Math.max(m.temp||0,fp.flammable?fp.ignite+0.12:0.55);
+ if(fp.flammable&&(m.burn||0)<1&&!(m.wet>0))m.burning=true;
+ return true;
+}
+function douseMember(sim,idOrMember){
+ const m=findSimMember(sim,idOrMember);
+ if(!m)return false;
+ m.burning=false;m.wet=Math.max(m.wet||0,3);
+ m.temp=(m.temp||0)*0.45;
+ return true;
+}
+function douseAll(sim){
+ if(!sim)return 0;let n=0;
+ for(const m of sim.members)if(m.burning||(m.temp||0)>0.05){douseMember(sim,m);n++;}
+ if(sim.torch)sim.torch=null;
+ return n;
+}
+function setTorch(sim,target){
+ if(!sim)return null;
+ sim.torch=target?{x:target.x,y:target.y,z:target.z||0,memberId:target.memberId}:null;
+ return sim.torch;
+}
+function setWater(sim,target){
+ if(!sim)return null;
+ sim.water=target?{x:target.x,y:target.y,z:target.z||0}:null;
+ return sim.water;
+}
+function distToSegment(p,a,b){
+ const abx=b.x-a.x,aby=b.y-a.y,abz=(b.z||0)-(a.z||0);
+ const t=clamp(((p.x-a.x)*abx+(p.y-a.y)*aby+((p.z||0)-(a.z||0))*abz)/
+   Math.max(1e-9,abx*abx+aby*aby+abz*abz),0,1);
+ const cx=a.x+abx*t,cy=a.y+aby*t,cz=(a.z||0)+abz*t;
+ return{d:Math.hypot(p.x-cx,p.y-cy,(p.z||0)-cz),t,x:cx,y:cy,z:cz};
+}
+function spawnParticle(sim,kind,x,y,z,vx,vy,vz,life,size){
+ if(!sim.particles)sim.particles=[];
+ if(sim.particles.length>=PARTICLE_CAP)return null;
+ const pt={kind,x,y,z:z||0,vx,vy,vz:vz||0,life,maxLife:life,size};
+ sim.particles.push(pt);return pt;
+}
+let fireRandState=1234567;
+function fireRand(){fireRandState=(fireRandState*1103515245+12345)&0x7fffffff;return fireRandState/0x7fffffff;}
+function updateFire(sim,dt,wind){
+ if(!sim||dt<=0)return;
+ if(!sim.particles)sim.particles=[];
+ const intensity=S.fireIntensity||1;
+ wind=wind||0;
+ /* blowtorch: intense local heating, can cut steel */
+ if(sim.torch){
+   let best=null,bd=1e9,bhit=null;
+   for(const m of sim.members){
+     if(m.broken)continue;
+     const hit=distToSegment(sim.torch,sim.byId[m.a],sim.byId[m.b]);
+     if(hit.d<bd){bd=hit.d;best=m;bhit=hit;}
+   }
+   sim.torch.memberId=best&&bd<1.6?best.id:null;
+   sim.torch.hit=bhit;
+   if(best&&bd<1.6){
+     const fp=fireProps(best);
+     best.temp=clamp((best.temp||0)+dt*0.55*(1-bd/2.2),0,1.55);
+     best.wet=0;
+     if(fp.flammable&&(best.burn||0)<1&&best.temp>=fp.ignite)best.burning=true;
+     if(!fp.flammable&&best.temp>1.08){
+       best.cutDamage=clamp((best.cutDamage||0)+dt/2.2,0,1);
+       if(best.cutDamage>=1)breakMember(sim,best);
+     }
+     for(let i=0;i<1;i++)spawnParticle(sim,"spark",bhit.x,bhit.y,bhit.z,
+       (fireRand()-0.5)*3,-fireRand()*2,(fireRand()-0.5)*2,0.35+fireRand()*0.3,0.035);
+   }
+ }
+ /* water spray: douses + cools everything in radius */
+ if(sim.water){
+   for(const m of sim.members){
+     if(m.broken)continue;
+     const hit=distToSegment(sim.water,sim.byId[m.a],sim.byId[m.b]);
+     if(hit.d<1.9){
+       m.burning=false;m.wet=Math.max(m.wet||0,2.5);
+       m.temp=Math.max(0,(m.temp||0)-dt*1.4*(1-hit.d/2.4));
+     }
+   }
+   for(let i=0;i<3;i++)spawnParticle(sim,"water",
+     sim.water.x+(fireRand()-0.5)*1.6,sim.water.y+0.4+fireRand()*0.5,sim.water.z,
+     (fireRand()-0.5)*1.5,-2.5-fireRand()*2,0,0.5,0.05);
+ }
+ /* per-member burn / heat / cool */
+ for(const m of sim.members){
+   if(m.broken)continue;
+   const fp=fireProps(m);
+   m.temp=m.temp||0;m.burn=m.burn||0;m.char=m.char||0;
+   if(m.wet>0)m.wet=Math.max(0,m.wet-dt);
+   if(m.burning){
+     if(m.wet>0||m.burn>=1){m.burning=false;}
+     else{
+       m.temp+=(fp.burnTemp*intensity-m.temp)*Math.min(1,dt*1.6);
+       m.burn=clamp(m.burn+fp.burnRate*intensity*dt*(0.65+m.temp),0,1);
+       m.char=clamp(Math.max(m.char,m.burn*1.15),0,1);
+       if(m.burn>=1){m.burning=false;m.temp*=0.6;}
+     }
+   }else{
+     /* cooling toward ambient; wet cools much faster */
+     const rate=fp.cool*(m.wet>0?7:1);
+     m.temp*=Math.exp(-rate*dt*2);
+     if(m.temp<0.001)m.temp=0;
+     if(fp.flammable&&m.burn<1&&!(m.wet>0)&&m.temp>=fp.ignite)m.burning=true;
+   }
+   /* concrete spalling: slow permanent heat damage */
+   if(m.mat==="concrete"&&m.temp>0.55)
+     m.heatDamage=clamp((m.heatDamage||0)+dt*0.008*(m.temp-0.4),0,1);
+   /* steel overheated long = slight permanent strength loss */
+   if((m.mat==="steel"||m.mat==="cable")&&m.temp>1.02)
+     m.permDamage=clamp((m.permDamage||0)+dt*0.02*(m.temp-1),0,1);
+   m.temp=clamp(m.temp,0,1.55);
+   /* fully burned members crumble even unloaded — debris stays */
+   if(fp.flammable&&m.burn>=0.985)breakMember(sim,m);
+ }
+ /* spread: conduction through shared nodes + radiant to nearby members.
+    Wind biases spread downwind. Steel conducts fast, never ignites. */
+ if(S.fireSpread){
+   const heats=new Map();
+   const addHeat=(m,amt)=>heats.set(m,(heats.get(m)||0)+amt);
+   for(const src of sim.members){
+     if(src.broken||(src.temp||0)<0.3)continue;
+     const sa=sim.byId[src.a],sb=sim.byId[src.b];
+     const smx=(sa.x+sb.x)/2,smy=(sa.y+sb.y)/2;
+     for(const dst of sim.members){
+       if(dst===src||dst.broken)continue;
+       const shared=(dst.a===src.a||dst.a===src.b||dst.b===src.a||dst.b===src.b);
+       const da=sim.byId[dst.a],db=sim.byId[dst.b];
+       const dmx=(da.x+db.x)/2,dmy=(da.y+db.y)/2;
+       const dist=Math.hypot(dmx-smx,dmy-smy);
+       let k=0;
+       if(shared)k=0.42*Math.max(fireProps(src).conduct,fireProps(dst).conduct)*4;
+       else if(dist<3.2)k=0.05/Math.max(0.7,dist);
+       if(!k)continue;
+       const downwind=wind?clamp(1+Math.sign(wind)*Math.sign(dmx-smx)*Math.min(1,Math.abs(wind)/22)*0.9,0.25,2):1;
+       addHeat(dst,dt*k*downwind*intensity*Math.max(0,src.temp-(dst.temp||0)));
+     }
+   }
+   for(const[m,amt]of heats){
+     if(m.wet>0)continue;
+     m.temp=clamp((m.temp||0)+amt,0,1.55);
+     const fp=fireProps(m);
+     if(fp.flammable&&(m.burn||0)<1&&m.temp>=fp.ignite)m.burning=true;
+   }
+ }
+ /* particles: flames, embers, smoke (capped pool) */
+ for(const m of sim.members){
+   if(m.broken)continue;
+   const a=sim.byId[m.a],b=sim.byId[m.b];
+   if(m.burning){
+     const exp=dt*16*(0.5+m.rest/5);const n=Math.floor(exp)+(fireRand()<exp%1?1:0);
+     for(let i=0;i<n;i++){
+       const t=fireRand();
+       const px=lerp(a.x,b.x,t),py=lerp(a.y,b.y,t),pz=lerp(a.z||0,b.z||0,t);
+       spawnParticle(sim,"flame",px,py,pz,
+         wind*0.045+(fireRand()-0.5)*0.35,1.1+fireRand()*1.1,0,
+         0.45+fireRand()*0.45,0.16+fireRand()*0.2);
+       if(fireRand()<0.10)spawnParticle(sim,"ember",px,py,pz,
+         wind*0.08+(fireRand()-0.5)*1.2,1.8+fireRand()*1.6,0,0.8+fireRand()*0.8,0.035);
+       if(fireRand()<0.16)spawnParticle(sim,"smoke",px,py+0.25,pz,
+         wind*0.07+(fireRand()-0.5)*0.3,0.9+fireRand()*0.7,0,
+         1.6+fireRand()*1.6,0.28+fireRand()*0.3);
+     }
+   }else if((m.temp||0)>0.55&&fireRand()<dt*7){
+     const t=fireRand();
+     spawnParticle(sim,"smoke",lerp(a.x,b.x,t),lerp(a.y,b.y,t)+0.15,lerp(a.z||0,b.z||0,t),
+       wind*0.06,0.8,0,1.4+fireRand(),0.24);
+   }
+ }
+ /* integrate particles, compact in place */
+ let w=0;
+ for(let i=0;i<sim.particles.length;i++){
+   const pt=sim.particles[i];
+   pt.life-=dt;
+   if(pt.life<=0)continue;
+   if(pt.kind==="flame"||pt.kind==="smoke"||pt.kind==="ember"){
+     pt.vy+=dt*(pt.kind==="smoke"?0.25:0.6);
+     pt.vx+=wind*dt*0.05;
+   }else if(pt.kind==="spark"||pt.kind==="water")pt.vy-=9.81*dt*0.7;
+   pt.x+=pt.vx*dt;pt.y+=pt.vy*dt;pt.z+=pt.vz*dt;
+   sim.particles[w++]=pt;
+ }
+ sim.particles.length=w;
+}
+function heatGlowColor(temp){
+ /* dull red -> orange -> yellow-white */
+ const t=clamp(temp,0,1.5);
+ if(t<0.45)return`rgb(${Math.round(lerp(90,200,t/0.45))},${Math.round(lerp(30,45,t/0.45))},25)`;
+ if(t<0.85)return`rgb(255,${Math.round(lerp(60,150,(t-0.45)/0.4))},30)`;
+ return`rgb(255,${Math.round(lerp(150,240,clamp((t-0.85)/0.5,0,1)))},${Math.round(lerp(40,190,clamp((t-0.85)/0.5,0,1)))})`;
+}
+
 /* ---------------- Levels ---------------- */
 const LEVELS=[
  {id:"b1",kind:"bridge",name:"First Crossing",desc:"A short 12 m gap. Wood and triangles are your friends.",gap:12,budget:2600,vehicle:650,anchors:[[-2,0],[0,0],[12,0],[14,0]]},
@@ -361,6 +602,7 @@ const S={
  advanced:false, physics:"simple", fatigue:false, failure:"snap",
  stressView:true, grid:true, snap:true, gridSize:0.5, symmetry:false, symX:0,
  wind:0, gust:false, collision:false, weightMass:400, carMass:900,
+ fireSpread:true, fireIntensity:1,
  paused:false, timeScale:1, selObject:null,
  steel:"carbon", section:"hollowSquare", dia:null,
  layerZ:0, repeatCount:4, repeatH:3,
@@ -424,7 +666,8 @@ function makeSim(){
    return{id:m.id,a:m.a,b:m.b,mat:m.mat,props:p,rest:len,lambda:0,force:0,ratio:0,
      broken:false,bendDamage:0,fatigueDamage:0,plastic:0,stiffMul:1,ratioSmooth:0,
      segStress:[0,0,0],peakRatio:0,lastExtremum:0,trend:0,prevSigned:0,ghost:0,
-     flexVec:{x:0,y:0,z:0},flexAmount:0};
+     flexVec:{x:0,y:0,z:0},flexAmount:0,temp:0,burn:0,char:0,burning:false,wet:0,
+     heatDamage:0,permDamage:0,cutDamage:0};
  });
  nodes.forEach(n=>{n.invMass=n.pinned?0:1/Math.max(2,n.mass)});
  const weights=S.weights.map(w=>({id:w.id,x:w.x,y:w.y,z:w.z||0,vx:0,vy:0,vz:0,
@@ -434,7 +677,7 @@ function makeSim(){
    weights.push({id:-99,x:-7,y:1.0,z:0,vx:0,vy:0,vz:0,mass:S.level.vehicle,r:0.85,kind:"car",vehicle:true,grounded:false});
  }
  const ropes=(S.ropes||[]).map(r=>({id:r.id,objId:r.objId,nodeId:r.nodeId,rest:r.rest}));
- return{nodes,byId,members,weights,ropes,debris:[],grab:null,t:0,failed:false,vehicleDone:false,brokenCount:0};
+ return{nodes,byId,members,weights,ropes,debris:[],grab:null,torch:null,water:null,particles:[],t:0,failed:false,vehicleDone:false,brokenCount:0};
 }
 /* ---- live test abuse: grab spring, ropes to objects, spawning ---- */
 function spawnObject(kind,x,y,z,mass){
@@ -523,6 +766,7 @@ function simStep(sim,dt,opts){
  const wind=opts.wind!==undefined?opts.wind:S.wind;
  const gust=opts.gust!==undefined?opts.gust:S.gust;
  const collision=opts.collision!==undefined?opts.collision:S.collision;
+ updateFire(sim,dt,wind);
  for(let s=0;s<substeps;s++){
   sim.t+=h;
   const gustMul=gust?(0.55+0.75*Math.max(0,Math.sin(sim.t*0.9)+0.45*Math.sin(sim.t*2.7+1.3))):1;
@@ -665,7 +909,7 @@ function simStep(sim,dt,opts){
   force=1.0*force+0.2*strainForce;
   if(m.props.tensionOnly&&force<0)force=0;
   m.force=force;
-  const fatigueMul=1-0.72*m.fatigueDamage;
+  const fatigueMul=(1-0.72*m.fatigueDamage)*heatCapMul(m);
   const capT=m.props.tension*fatigueMul;
   const capC=m.props.compression*bucklingFactor(m,m.rest,m.props,advanced)*fatigueMul;
   const ratio=force>=0?force/Math.max(1,capT):-force/Math.max(1,capC);
@@ -751,7 +995,8 @@ function spawnDebris(sim,m){
  const mk=(node,sign)=>({memberId:m.id,mat:m.mat,nodeId:node.id,
    x:mx+dx*0.03*sign,y:my+dy*0.03*sign,z:mz+dz*0.03*sign,
    px:mx,py:my,pz:mz,vx:(a.vx+b.vx)/2-dx*sign*0.7,vy:(a.vy+b.vy)/2-dy*sign*0.7,
-   vz:((a.vz||0)+(b.vz||0))/2-dz*sign*0.7,len:fragLen,bend:!!m.ghost});
+   vz:((a.vz||0)+(b.vz||0))/2-dz*sign*0.7,len:fragLen,bend:!!m.ghost,
+   char:Math.max(m.char||0,m.burn||0),temp:m.temp||0,burn:m.burn||0});
  sim.debris.push(mk(a,-1),mk(b,1));
 }
 function updateDebris(sim,h){
@@ -885,9 +1130,12 @@ function draw(){
      if(frags.length){
        for(const d of frags){
          const n=sim.byId[d.nodeId],pn=project(n),pf=project(d);
-         ctx.strokeStyle="rgba(255,110,85,.92)";ctx.lineWidth=wpx*0.92;
+         const charK=d.char||0;
+         ctx.strokeStyle=charK>0.25?"rgba(38,30,26,.95)":"rgba(255,110,85,.92)";
+         ctx.lineWidth=wpx*0.92*(1-0.45*charK);
          ctx.beginPath();ctx.moveTo(pn.x,pn.y);ctx.lineTo(pf.x,pf.y);ctx.stroke();
-         ctx.strokeStyle=props.color;ctx.lineWidth=Math.max(1.4,wpx*0.45);
+         ctx.strokeStyle=charK>0.25?"#171210":props.color;
+         ctx.lineWidth=Math.max(1.2,wpx*0.45*(1-0.45*charK));
          ctx.beginPath();ctx.moveTo(pn.x,pn.y);ctx.lineTo(pf.x,pf.y);ctx.stroke();
          /* jagged broken end */
          ctx.strokeStyle="#ffd9d0";ctx.lineWidth=1.8;
@@ -903,6 +1151,14 @@ function draw(){
    }
    let col=props.color;
    if(sim&&S.stressView)col=stressColor(sm?sm.ratio:0);
+   let drawW=wpx;
+   if(sm){
+     /* burning wood thins as it chars; hot metal glows over stress color */
+     drawW=Math.max(1.4,wpx*(1-0.55*(sm.burn||0)));
+     if((sm.temp||0)>0.30)col=heatGlowColor(sm.temp);
+     else if((sm.char||0)>0.15)col=(sm.char>0.6?"#241a14":"#5a4030");
+     else if(m.mat==="concrete"&&(sm.heatDamage||0)>0.1)col="#8a8378";
+   }
    if(S.selMembers.has(m.id))col="#ffb340";
    ctx.lineCap="round";ctx.lineJoin="round";
    /* visible material flexing: smooth curve, endpoints exact. In a test the
@@ -922,7 +1178,7 @@ function draw(){
    if(sim&&S.physics==="advanced"&&sm&&S.stressView){
      /* three segments with per-segment stress, following the flex curve */
      for(let i=0;i<3;i++){
-       ctx.strokeStyle=stressColor(sm.segStress[i]);ctx.lineWidth=wpx;
+       ctx.strokeStyle=(sm.temp||0)>0.30?heatGlowColor(sm.temp):stressColor(sm.segStress[i]);ctx.lineWidth=drawW;
        strokeCurve(i/3,(i+1)/3,6);
      }
      if(m.mat==="deck"){
@@ -930,7 +1186,7 @@ function draw(){
        strokeCurve(0,1,16);ctx.setLineDash([]);
      }
    }else{
-     ctx.strokeStyle=col;ctx.lineWidth=wpx;
+     ctx.strokeStyle=col;ctx.lineWidth=drawW;
      strokeCurve(0,1,16);
      if(m.mat==="deck"){
        /* dashed centerline follows the flexed deck curve */
@@ -1019,6 +1275,47 @@ function draw(){
      ctx.font="bold 13px system-ui";ctx.textAlign="center";
      ctx.fillText(((sim.grab.force||0)/1000).toFixed(1)+" kN",(a.x+b.x)/2,(a.y+b.y)/2-10);
    }
+ }
+ /* fire particles: flames / embers / smoke / sparks / water */
+ if(sim&&sim.particles&&sim.particles.length){
+   for(const pt of sim.particles){
+     const sp=project(pt),lifeK=clamp(pt.life/pt.maxLife,0,1);
+     const r=Math.max(1,pt.size*sp.scale*(pt.kind==="smoke"?(1.7-lifeK):1));
+     if(pt.kind==="flame"){
+       ctx.fillStyle=lifeK>0.55?"rgba(255,190,60,.75)":"rgba(255,95,25,.65)";
+       ctx.beginPath();ctx.ellipse(sp.x,sp.y,r*0.7,r*1.25,0,0,7);ctx.fill();
+     }else if(pt.kind==="ember"||pt.kind==="spark"){
+       ctx.fillStyle="rgba(255,205,90,.95)";
+       ctx.beginPath();ctx.arc(sp.x,sp.y,Math.max(1,r),0,7);ctx.fill();
+     }else if(pt.kind==="smoke"){
+       ctx.fillStyle=`rgba(120,125,135,${0.20*lifeK})`;
+       ctx.beginPath();ctx.arc(sp.x,sp.y,r,0,7);ctx.fill();
+     }else if(pt.kind==="water"){
+       ctx.strokeStyle="rgba(90,180,255,.8)";ctx.lineWidth=2;
+       ctx.beginPath();ctx.moveTo(sp.x,sp.y);ctx.lineTo(sp.x-pt.vx*3,sp.y-pt.vy*3);ctx.stroke();
+     }
+   }
+ }
+ /* blowtorch flame cone + bright cutting spot */
+ if(sim&&sim.torch){
+   const tp=project(sim.torch);
+   const nx=tp.x-74,ny=tp.y-54;
+   const grad2=ctx.createLinearGradient(nx,ny,tp.x,tp.y);
+   grad2.addColorStop(0,"rgba(255,120,30,.15)");
+   grad2.addColorStop(0.55,"rgba(255,170,60,.55)");
+   grad2.addColorStop(0.85,"rgba(120,190,255,.85)");
+   grad2.addColorStop(1,"rgba(230,245,255,.95)");
+   ctx.fillStyle=grad2;
+   ctx.beginPath();ctx.moveTo(nx,ny-7);ctx.lineTo(tp.x,tp.y);ctx.lineTo(nx,ny+9);
+   ctx.closePath();ctx.fill();
+   ctx.fillStyle="#3a4658";roundRect(nx-26,ny-7,28,14,4);ctx.fill();
+   ctx.fillStyle="rgba(255,240,200,.95)";
+   ctx.beginPath();ctx.arc(tp.x,tp.y,5.5,0,7);ctx.fill();
+ }
+ if(sim&&sim.water){
+   const wp=project(sim.water);
+   ctx.strokeStyle="rgba(90,180,255,.5)";ctx.lineWidth=2;ctx.setLineDash([5,5]);
+   ctx.beginPath();ctx.arc(wp.x,wp.y,26,0,7);ctx.stroke();ctx.setLineDash([]);
  }
  if(S.testing&&S.paused){
    ctx.fillStyle="rgba(255,179,64,.95)";ctx.font="bold 20px system-ui";ctx.textAlign="center";
@@ -1196,7 +1493,8 @@ function liveAddMember(aId,bId,mat){
    if(na&&nb)S.sim.members.push({id:m.id,a:aId,b:bId,mat:m.mat,props:memberProps(m),
      rest:dist3(na,nb),lambda:0,force:0,ratio:0,ratioSmooth:0,broken:false,bendDamage:0,
      fatigueDamage:0,plastic:0,stiffMul:1,segStress:[0,0,0],peakRatio:0,lastExtremum:0,
-     trend:0,prevSigned:0,ghost:0,flexVec:{x:0,y:0,z:0},flexAmount:0});
+     trend:0,prevSigned:0,ghost:0,flexVec:{x:0,y:0,z:0},flexAmount:0,
+     temp:0,burn:0,char:0,burning:false,wet:0,heatDamage:0,permDamage:0,cutDamage:0});
  }
  return m;
 }
@@ -1385,6 +1683,28 @@ cv.addEventListener("pointerdown",e=>{
    }
    refreshUI();return;
  }
+ /* ---- fire tools (v1.4): ignite / blowtorch / water ---- */
+ if(S.tool==="ignite"||S.tool==="torch"||S.tool==="water"){
+   if(!S.testing){startTest();toast(S.tool==="ignite"?"🔥 Test running — click wood to set it ablaze!"
+     :S.tool==="torch"?"♨ Test running — hold the torch on a member!":"💧 Test running — hold to spray!");}
+   const gw=S.dim===2?unproject2(sx,sy):w;
+   if(S.tool==="ignite"){
+     const m=pickMember(sx,sy);
+     if(m){igniteMember(S.sim,m.id);
+       toast(m.mat==="steel"||m.mat==="cable"?"Steel doesn't burn — it heats and glows. Try the blowtorch ♨"
+         :m.mat==="concrete"?"Concrete doesn't burn — heat only spalls it slowly"
+         :"🔥 "+MATERIALS[m.mat].name+" is burning!");}
+     else toast("Click a member to ignite it");
+     drag={type:"ignite"};
+   }else if(S.tool==="torch"){
+     setTorch(S.sim,{x:gw.x,y:gw.y,z:gw.z||0});
+     drag={type:"torch"};
+   }else{
+     setWater(S.sim,{x:gw.x,y:gw.y,z:gw.z||0});
+     drag={type:"water"};
+   }
+   refreshUI();return;
+ }
  /* ---- give it hell: test tools work live AND paused, no lockout ---- */
  if(S.tool==="grab"){
    if(!S.testing){startTest();toast("Test running — grab anything and pull!");}
@@ -1525,6 +1845,15 @@ cv.addEventListener("pointermove",e=>{
    syncRepeats();
  }else if(drag.type==="box"){
    drag.preview=[{x:0,y:0}];drag.ex=sx;drag.ey=sy;
+ }else if(drag.type==="ignite"){
+   const m=pickMember(sx,sy);
+   if(m&&S.sim)igniteMember(S.sim,m.id);
+ }else if(drag.type==="torch"){
+   if(S.sim){const gw=S.dim===2?unproject2(sx,sy):unproject3(sx,sy);
+     setTorch(S.sim,{x:gw.x,y:gw.y,z:gw.z||0});}
+ }else if(drag.type==="water"){
+   if(S.sim){const gw=S.dim===2?unproject2(sx,sy):unproject3(sx,sy);
+     setWater(S.sim,{x:gw.x,y:gw.y,z:gw.z||0});}
  }else if(drag.type==="grab"){
    if(S.sim&&S.sim.grab){
      const gw=S.dim===2?unproject2(sx,sy):unproject3(sx,sy);
@@ -1571,6 +1900,10 @@ cv.addEventListener("pointerup",e=>{
    }
  }else if(d.type==="grab"){
    clearGrab(S.sim);
+ }else if(d.type==="torch"){
+   if(S.sim)setTorch(S.sim,null);
+ }else if(d.type==="water"){
+   if(S.sim)setWater(S.sim,null);
  }else if(d.type==="liveMember"){
    const end=pickNode(sx,sy,34)||liveAddNode(w);
    if(end.id!==d.start.id)liveAddMember(d.start.id,end.id,d.mat);
@@ -1698,6 +2031,11 @@ function syncRepeats(){
 }
 function showMemberInfo(m){
  const p=memberProps(m),len=dist3(nodeById(m.a),nodeById(m.b));
+ const sm=S.sim?S.sim.members.find(x=>x.id===m.id):null;
+ if(sm&&((sm.temp||0)>0.05||sm.burning||(sm.burn||0)>0)){
+   toast(`${MATERIALS[m.mat].name} · ${sm.burning?"🔥 BURNING · ":""}heat ${Math.round((sm.temp||0)*800)}°C-ish · burned ${Math.round((sm.burn||0)*100)}% · strength now ${Math.round(heatCapMul(sm)*100)}%`,4200);
+   return;
+ }
  toast(`${MATERIALS[m.mat].name}${m.mat==="steel"?" · "+STEELS[m.steel||"carbon"].name+" · "+SECTIONS[m.section||"hollowSquare"].name:""} · ${len.toFixed(1)} m · $${Math.round(p.costPerM*len)} · pulls ${(p.tension/1000).toFixed(0)} kN / pushes ${(p.compression/1000).toFixed(0)} kN`,4200);
 }
 /* ---------------- UI ---------------- */
@@ -1709,7 +2047,8 @@ const ADV_TOOLS=[
  ["line","📏 Line fill"],["parabola","🌉 Parabola"]
 ];
 const HELL_TOOLS=[
- ["grab","🖐 Grab & pull"],["car","🚗 Car"],["weight","🏋 Weight"],["rope","🪢 Rope"]
+ ["grab","🖐 Grab & pull"],["car","🚗 Car"],["weight","🏋 Weight"],["rope","🪢 Rope"],
+ ["ignite","🔥 Ignite (F)"],["torch","♨ Blowtorch (B)"],["water","💧 Water (W)"]
 ];
 function buildTools(){
  const nav=$("#tools");
@@ -1776,7 +2115,10 @@ function buildTools(){
    weight:"Tap to drop a weight. Live during a test, paused or not.",
    rope:"Drag car/weight → node to hang it underneath, or node → empty space to anchor a rope. Works paused!",
    grab:"Hold a node, member, car or weight and pull — spring force grows as you drag. Release to let go.",
-   car:"Tap to drop a car. Stack them, rope one underneath, or raise its weight slowly while it sits there."
+   car:"Tap to drop a car. Stack them, rope one underneath, or raise its weight slowly while it sits there.",
+   ignite:"Click/drag across members to set them ablaze. Wood and rope burn, thin, weaken and crumble; fire spreads to neighbours. Steel only heats and glows.",
+   torch:"Hold on a member to blowtorch it: heats fast, steel glows and loses strength, hold long enough to cut through. Drag to move the flame.",
+   water:"Hold to spray water: douses flames and cools hot members in the spray. Wet wood won't re-ignite for a few seconds."
  };
  $("#hint").textContent=S.testing?(S.paused?"⏸ Paused: stack cars, rope one underneath, grab & pull, delete members — then resume."
    :"Testing — no lockout! Grab & pull, stack cars, rope, delete, pause. ⏹ Build when done."):(hints[S.tool]||"");
@@ -1817,7 +2159,10 @@ function buildAdvBar(){
     <button id="gustBtn" class="${S.gust?"on":""}">Gusts</button>
     <button id="collBtn" class="${S.collision?"on":""}" title="Default: only walls/terrain + road deck collide">Full collision</button>
     <span class="val">weight kg</span><input type="number" id="weightKg" value="${S.weightMass}" min="10" max="20000" step="50" style="width:76px">
-    <span class="val">car kg</span><input type="number" id="carKg" value="${S.carMass}" min="50" max="30000" step="50" style="width:76px">`)+
+    <span class="val">car kg</span><input type="number" id="carKg" value="${S.carMass}" min="50" max="30000" step="50" style="width:76px">
+    <button id="fireSpreadBtn" class="${S.fireSpread?"on":""}" title="Fire spreads to connected/nearby members">🔥 Fire spread</button>
+    <span class="val">fire ×</span><input type="range" id="fireInt" min="25" max="250" value="${Math.round(S.fireIntensity*100)}">
+    <span class="val" id="fireIntVal">${S.fireIntensity.toFixed(2)}×</span>`)+
   advGroup("Examples",`
     <button data-ex="bridge">Truss bridge</button>
     <button data-ex="tower">Tower</button>
@@ -1856,6 +2201,9 @@ function buildAdvBar(){
    toast(S.collision?"Full collision ON — every member is solid":"Default collision — only walls/terrain + road deck are solid");refreshUI();};
  $("#weightKg").onchange=e=>S.weightMass=clamp(+e.target.value||400,10,20000);
  $("#carKg").onchange=e=>S.carMass=clamp(+e.target.value||900,50,30000);
+ $("#fireSpreadBtn").onclick=()=>{S.fireSpread=!S.fireSpread;
+   toast(S.fireSpread?"🔥 Fire spread ON — it jumps to neighbours":"Fire spread OFF — only what you ignite burns");refreshUI();};
+ $("#fireInt").oninput=e=>{S.fireIntensity=e.target.value/100;$("#fireIntVal").textContent=S.fireIntensity.toFixed(2)+"×";};
  bar.querySelectorAll("[data-ex]").forEach(b=>b.onclick=()=>loadExample(b.dataset.ex));
 }
 function buildTestBar(){
@@ -1873,6 +2221,12 @@ function buildTestBar(){
    <button id="tbCar">🚗 + Car</button>
    <button id="tbWeight">🏋 + Weight</button>
   </div>
+  <div class="row">
+   <button id="tbIgnite">🔥 Ignite</button>
+   <button id="tbTorch">♨ Torch</button>
+   <button id="tbWater">💧 Water</button>
+   <button id="tbDouse">🧯 Douse all</button>
+  </div>
   ${sel?`<div class="row"><span>${sel.kind==="car"?"🚗":"🏋"} <b id="tbMassVal">${sel.mass} kg</b></span>
    <button id="tbMinus">−</button>
    <input type="range" id="tbMass" min="50" max="12000" step="50" value="${Math.min(12000,sel.mass)}">
@@ -1884,6 +2238,10 @@ function buildTestBar(){
  $("#tbSlow").onclick=cycleSpeed;
  $("#tbCar").onclick=()=>{S.tool="car";toast("Tap where the car drops");refreshUI();};
  $("#tbWeight").onclick=()=>{S.tool="weight";toast("Tap where the weight drops");refreshUI();};
+ $("#tbIgnite").onclick=()=>{S.tool="ignite";toast("🔥 Click/drag across members to set them ablaze");refreshUI();};
+ $("#tbTorch").onclick=()=>{S.tool="torch";toast("♨ Hold on a member — steel glows, weakens, then cuts");refreshUI();};
+ $("#tbWater").onclick=()=>{S.tool="water";toast("💧 Hold to spray water on the fire");refreshUI();};
+ $("#tbDouse").onclick=()=>{const n=douseAll(S.sim);toast(n?"🧯 Doused "+n+" hot/burning member(s)":"Nothing burning");refreshUI();};
  if(sel){
    const apply=v=>{setObjectMass(sel.id,v);$("#tbMassVal").textContent=sel.mass+" kg";};
    $("#tbMass").oninput=e=>apply(+e.target.value);
@@ -2094,7 +2452,27 @@ function importCode(code){
 function openModal(id){$("#"+id).classList.add("show")}
 function closeModal(id){$("#"+id).classList.remove("show")}
 $$(".modal").forEach(m=>m.addEventListener("click",e=>{if(e.target===m)m.classList.remove("show")}));
-const DEVLOG=`v1.3 — material flexing (2026-12-24)
+const DEVLOG=`v1.4 — fire & heat destruction sandbox (2026-12-26)
+• New tools in "Give it hell" + test panel: 🔥 Ignite (F, click/drag across
+  members), ♨ Blowtorch (B, hold on a member), 💧 Water (W, hold to spray),
+  🧯 Douse all. Touch works; tools auto-start the test.
+• Wood/rope/deck burn: flames, smoke, embers, charring, the member visibly
+  thins, weakens and sags more, then crumbles into charred debris that
+  stays (never disappears). Rope burns fast, deck slow.
+• Fire spreads through shared joints and radiantly to nearby members;
+  wind biases it downwind. ⚙ Advanced → Test: fire spread on/off +
+  fire intensity slider.
+• Steel/cable don't burn: they heat, glow dull red → orange → yellow,
+  lose strength as they get hot (about half gone at bright-orange heat,
+  like real steel), bend/sag more, and cool back down recovering most
+  strength. Hold the blowtorch long enough and it cuts through.
+• Concrete doesn't burn; sustained heat slowly spalls/weakens it.
+• Heat weakening is real in the physics: capacity and stiffness drop, so
+  a loaded burning beam fails sooner than a cold one. Water douses and
+  cools; wet wood won't re-ignite for a few seconds.
+• Reset/rebuild clears fire. Saves don't store fire state.
+
+v1.3 — material flexing (2026-12-24)
 • Members visibly flex by material — in SIMPLE/default physics too, not
   just advanced. A bit of game-feel flex, not a heavy beam simulation:
   wood flexes noticeably and springs back, steel a little, road deck
@@ -2210,12 +2588,14 @@ const HELP=`<h3>The loop</h3>
 </ul>
 <h3>Give it hell (testing is not a lockout)</h3>
 <p>During a test you can still do almost everything: <b>🖐 Grab &amp; pull</b> anything with a spring to your mouse/finger, drop and <b>stack 🚗 cars</b>, select a car and slide its weight up slowly, <b>⏸ pause time</b> and rope a car underneath the bridge before resuming, delete members live, even add new ones. By default only walls/terrain and the road deck collide — turn on <b>Full collision</b> in ⚙ Advanced → Test if you want every member solid.</p>
+<h3>Fire &amp; destruction 🔥</h3>
+<p><b>🔥 Ignite (F)</b> click/drag across members to set them ablaze — wood, rope and deck burn, thin, weaken, sag and crumble; fire spreads to neighbours (wind pushes it). <b>♨ Blowtorch (B)</b> hold on a member: steel glows, loses strength as it heats, and cuts through if you hold it long enough. <b>💧 Water (W)</b> hold to spray and douse, or 🧯 Douse all in the test panel. Concrete won't burn, heat just spalls it slowly. Fire spread + intensity live in ⚙ Advanced → Test.</p>
 <h3>Advanced (⚙ top right)</h3>
 <p>Simple vs advanced physics toggle, bend/snap, metal fatigue, West Point-style steel types + cross-sections + diameter, symmetry, grid/snap, repeat floors, wind, weights, collision. Simple mode stays clean until you ask for more.</p>
 <h3>Saving</h3>
 <p>💾 Saves: 8 slots in this browser plus export/import files and codes. Browser storage can be erased — export anything you love.</p>
 <h3>Keys</h3>
-<p><b>G</b> grid on/off · <b>A</b> anchor/unanchor selected nodes · Ctrl+Z undo · Ctrl+Y redo · Ctrl+C/V copy/paste · tap <b>Space</b> pause, hold Space+drag pan · right-drag pan/orbit · scroll/pinch zoom. 👆 Select never pans — click things, or drag a box around them. Broken members stay as debris; they never vanish.</p>`;
+<p><b>G</b> grid on/off · <b>F</b> ignite · <b>B</b> blowtorch · <b>W</b> water · <b>A</b> anchor/unanchor selected nodes · Ctrl+Z undo · Ctrl+Y redo · Ctrl+C/V copy/paste · tap <b>Space</b> pause, hold Space+drag pan · right-drag pan/orbit · scroll/pinch zoom. 👆 Select never pans — click things, or drag a box around them. Broken members stay as debris; they never vanish.</p>`;
 const TUTORIAL=[
  ["Welcome to TrussWorks 🏗","You build bridges and skyscrapers out of nodes and members, then test them until they break — or don't. Triangles are strong. Rectangles fold. That's basically engineering."],
  ["Build","Pick a material on the left, then drag on the canvas to place a member. Drag from an existing joint to connect to it. The 🛣 Road tool lays deck the truck can drive on."],
@@ -2300,6 +2680,12 @@ window.addEventListener("keydown",e=>{
  if(typing)return;
  if(e.key.toLowerCase()==="g"&&!e.ctrlKey&&!e.metaKey){
    S.grid=!S.grid;toast("Grid "+(S.grid?"on":"off"));refreshUI();return;}
+ if(!e.ctrlKey&&!e.metaKey&&["f","b","w"].includes(e.key.toLowerCase())){
+   S.tool={f:"ignite",b:"torch",w:"water"}[e.key.toLowerCase()];
+   toast(S.tool==="ignite"?"🔥 Ignite tool — click a member to set it ablaze"
+     :S.tool==="torch"?"♨ Blowtorch — hold on a member to heat/cut it"
+     :"💧 Water — hold to douse flames");
+   refreshUI();return;}
  if(e.key.toLowerCase()==="a"&&!e.ctrlKey&&!e.metaKey&&S.selected.size){
    const anyFree=[...S.selected].some(id=>{const n=nodeById(id);return n&&!n.pinned;});
    anchorSelection(anyFree);return;}
@@ -2364,6 +2750,12 @@ try{
  if(q.get("seen")){lsSet(LS.seen,true);closeModal("tutorialModal");}
  refreshUI();
  if(q.get("test"))startTest();
+ if(q.get("fire")){
+   startTest();
+   const woods=S.sim.members.filter(m=>m.mat==="wood");
+   woods.slice(0,4).forEach(m=>igniteMember(S.sim,m));
+   S.tool="ignite";refreshUI();
+ }
  if(q.get("hell")){
    /* demo: stacked cars on deck + one roped underneath, test running */
    startTest();
@@ -2384,7 +2776,9 @@ globalThis.TrussWorks={S,MATERIALS,STEELS,SECTIONS,LEVELS,memberProps,bucklingFa
  spawnObject,setObjectMass,attachRopeToNode,setGrab,clearGrab,grabPoint,
  selectAt,boxSelect,toggleAnchorNodes,anchorSelection,deleteSelection,
  memberForce,memberTangentEA,memberFlex,memberCurvePoint,FLEX_COEFF,spawnDebris,project,
- startTest,stopTest,togglePause,deleteLiveAt,liveAddMember,liveAddNode};
+ startTest,stopTest,togglePause,deleteLiveAt,liveAddMember,liveAddNode,
+ FIRE_PROPS,PARTICLE_CAP,heatCapMul,heatStiffMul,igniteMember,douseMember,douseAll,
+ setTorch,setWater,updateFire,heatGlowColor};
 </script>
 </body>
 </html>

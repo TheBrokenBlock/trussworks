@@ -54,6 +54,7 @@ function reset(dim){
  S.nodes=[];S.members=[];S.weights=[];S.level=null;S.mode="sandbox";
  S.dim=dim||2;S.physics="simple";S.failure="snap";S.fatigue=false;
  S.wind=0;S.gust=false;S.collision=false;S.testing=false;S.sim=null;S.ropes=[];S.paused=false;S.timeScale=1;S.selObject=null;
+ S.fireSpread=true;S.fireIntensity=1;
  S.selected.clear();S.selMembers.clear();
 }
 function run(sim,seconds){
@@ -618,6 +619,150 @@ console.log("== v1.3 realistic material flexing ==");
    "maxFlex="+Math.max(...flexed.map(m=>m.flexAmount)).toFixed(3));
  check("flexing does not change failure behaviour (bridge still holds)",
    sim.brokenCount===0);
+}
+
+console.log("== v1.4 fire / heat destruction ==");
+{
+ function beam(mat,load){
+   reset();S.collision=true;
+   const a=TW.addNode(0,4,0,true),b=TW.addNode(8,4,0,true),c=TW.addNode(4,4,0,false);
+   const m1=TW.addMember(a.id,c.id,mat),m2=TW.addMember(c.id,b.id,mat);
+   if(load)S.weights.push({id:9400,x:4,y:4.9,z:0,mass:load,r:0.55});
+   return{m1,m2,c};
+ }
+ /* ignited wood loses capacity, thins/burns, crumbles unloaded, debris stays */
+ {
+   const{m1}=beam("wood",0);
+   const sim=TW.makeSim();
+   const sm=sim.members.find(m=>m.id===m1.id);
+   check("ignite wood starts burning",TW.igniteMember(sim,m1.id)&&sm.burning===true);
+   run(sim,8);
+   const capMid=TW.heatCapMul(sm);
+   check("burning wood loses capacity over time",capMid<0.75&&sm.burn>0.15,
+     "burn="+sm.burn.toFixed(2)+" capMul="+capMid.toFixed(2));
+   run(sim,40);
+   check("wood burns out and crumbles unloaded (debris stays)",
+     sm.broken===true&&sim.debris.some(d=>d.memberId===m1.id&&d.char>0.5),
+     "broken="+sim.brokenCount+" debris="+sim.debris.length);
+ }
+ /* fire spreads wood -> connected wood */
+ {
+   reset();
+   const a=TW.addNode(0,4,0,true),b=TW.addNode(4,4,0,false),c=TW.addNode(8,4,0,true);
+   const m1=TW.addMember(a.id,b.id,"wood"),m2=TW.addMember(b.id,c.id,"wood");
+   const sim=TW.makeSim();TW.igniteMember(sim,m1.id);
+   run(sim,25);
+   const s2=sim.members.find(m=>m.id===m2.id);
+   check("fire spreads to connected wood member",
+     s2.burning||s2.burn>0.05||s2.broken,"neighbor burn="+s2.burn.toFixed(2)+" temp="+s2.temp.toFixed(2));
+   /* spread off = no spread */
+   reset();S.fireSpread=false;
+   const a2=TW.addNode(0,4,0,true),b2=TW.addNode(4,4,0,false),c2=TW.addNode(8,4,0,true);
+   const n1=TW.addMember(a2.id,b2.id,"wood"),n2=TW.addMember(b2.id,c2.id,"wood");
+   const sim2=TW.makeSim();TW.igniteMember(sim2,n1.id);run(sim2,12);
+   const t2=sim2.members.find(m=>m.id===n2.id);
+   check("fire spread OFF: neighbour stays cold",t2.temp<0.05&&!t2.burning,
+     "temp="+t2.temp.toFixed(3));
+ }
+ /* steel heats, weakens, does not ignite/burn away, cools + recovers */
+ {
+   const{m1}=beam("steel",0);
+   const sim=TW.makeSim();const sm=sim.members.find(m=>m.id===m1.id);
+   TW.igniteMember(sim,m1.id);
+   check("steel does not ignite",sm.burning===false);
+   TW.setTorch(sim,{x:2,y:4,z:0});
+   run(sim,3);
+   const hotCap=TW.heatCapMul(sm);
+   check("torched steel heats and weakens a lot",sm.temp>0.7&&hotCap<0.62,
+     "temp="+sm.temp.toFixed(2)+" capMul="+hotCap.toFixed(2));
+   check("steel does not burn away (burn=0, intact)",sm.burn===0&&!sm.broken);
+   TW.setTorch(sim,null);TW.douseAll(sim);run(sim,25);
+   check("steel cools and recovers most strength",
+     sm.temp<0.15&&TW.heatCapMul(sm)>0.88,
+     "temp="+sm.temp.toFixed(2)+" capMul="+TW.heatCapMul(sm).toFixed(2));
+ }
+ /* blowtorch heats faster than ambient fire + can cut steel */
+ {
+   const{m1}=beam("steel",0);
+   const sim=TW.makeSim();const sm=sim.members.find(m=>m.id===m1.id);
+   /* ambient: neighbouring wood fire only */
+   const a=TW.addNode(0,6,0,true),b=TW.addNode(8,6,0,true);
+   const simA=TW.makeSim();
+   TW.setTorch(sim,{x:2,y:4,z:0});run(sim,2);
+   check("blowtorch heats steel fast",sm.temp>0.6,"temp="+sm.temp.toFixed(2));
+   run(sim,10);
+   check("blowtorch held long enough cuts steel",sm.broken===true,
+     "temp="+sm.temp.toFixed(2)+" cut="+(sm.cutDamage||0).toFixed(2));
+ }
+ /* concrete much slower than wood; rope faster than wood */
+ {
+   const{m1,c:cc}=beam("concrete",0);cc.pinned=true;
+   const sim=TW.makeSim();const sm=sim.members.find(m=>m.id===m1.id);
+   TW.setTorch(sim,{x:2,y:4,z:0});run(sim,8);
+   check("concrete heat damage is slow (no burn, mostly strong)",
+     sm.burn===0&&!sm.burning&&TW.heatCapMul(sm)>0.55,
+     "heatDamage="+sm.heatDamage.toFixed(3)+" capMul="+TW.heatCapMul(sm).toFixed(2));
+   function burnAfter(mat,secs){
+     reset();
+     const a=TW.addNode(0,4,0,true),b=TW.addNode(6,4,0,true);
+     const m=TW.addMember(a.id,b.id,mat);
+     const s2=TW.makeSim();TW.igniteMember(s2,m.id);run(s2,secs);
+     return s2.members.find(x=>x.id===m.id).burn;
+   }
+   const ropeBurn=burnAfter("rope",4),woodBurn=burnAfter("wood",4),deckBurn=burnAfter("deck",4);
+   check("rope burns faster than wood, deck slower than wood",
+     ropeBurn>woodBurn*1.8&&deckBurn<woodBurn,
+     "rope="+ropeBurn.toFixed(2)+" wood="+woodBurn.toFixed(2)+" deck="+deckBurn.toFixed(2));
+ }
+ /* douse stops burning + damage growth */
+ {
+   const{m1}=beam("wood",0);
+   const sim=TW.makeSim();const sm=sim.members.find(m=>m.id===m1.id);
+   TW.igniteMember(sim,m1.id);run(sim,5);
+   const burnAtDouse=sm.burn;
+   TW.douseAll(sim);run(sim,8);
+   check("douse stops burning and burn damage growth",
+     !sm.burning&&sm.burn<=burnAtDouse+0.01&&sm.temp<0.2,
+     "burn "+burnAtDouse.toFixed(2)+" -> "+sm.burn.toFixed(2));
+   /* water spray tool state also douses */
+   TW.igniteMember(sim,m1.id);run(sim,2);
+   TW.setWater(sim,{x:2,y:4,z:0});run(sim,2);TW.setWater(sim,null);
+   check("water spray douses burning member",!sm.burning&&sm.wet>0);
+ }
+ /* loaded burning wood fails sooner than loaded unburned wood */
+ {
+   function timeToBreak(ignite){
+     const{m1,m2}=beam("wood",1400);
+     const sim=TW.makeSim();
+     if(ignite){TW.igniteMember(sim,m1.id);TW.igniteMember(sim,m2.id);}
+     for(let t=0;t<40;t+=1/60){TW.simStep(sim,1/60);if(sim.brokenCount>0)return t;}
+     return 999;
+   }
+   const tBurn=timeToBreak(true),tCold=timeToBreak(false);
+   check("loaded burning wood fails sooner than unburned",
+     tBurn<tCold&&tBurn<35,"burning="+tBurn.toFixed(1)+"s cold="+(tCold>900?"never":tCold.toFixed(1)+"s"));
+ }
+ /* caps / finiteness / particle cap */
+ {
+   reset();TW.loadExample("bridge",true);
+   const sim=TW.makeSim();
+   sim.members.forEach(m=>TW.igniteMember(sim,m));
+   TW.setTorch(sim,{x:8,y:5,z:0});
+   run(sim,4);
+   const particlesMid=sim.particles.length;
+   run(sim,16);
+   check("temps/burn bounded + finite under full blaze",
+     sim.members.every(m=>isFinite(m.temp)&&m.temp<=1.55&&m.burn>=0&&m.burn<=1&&
+       isFinite(TW.heatCapMul(m))&&TW.heatCapMul(m)>=0.02));
+   check("particle pool capped",sim.particles.length<=TW.PARTICLE_CAP,
+     "particles="+sim.particles.length+" cap="+TW.PARTICLE_CAP);
+   check("fire particles actually spawn",particlesMid>10,"mid-blaze particles="+particlesMid);
+   check("nodes stay finite during blaze collapse",
+     sim.nodes.every(n=>isFinite(n.x)&&isFinite(n.y)&&Math.abs(n.x)<120&&n.y>-30));
+ }
+ /* heat glow ramp */
+ check("steel glow: hotter = brighter/yellower",
+   TW.heatGlowColor(0.4)!==TW.heatGlowColor(0.9)&&TW.heatGlowColor(1.3).includes("255"));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

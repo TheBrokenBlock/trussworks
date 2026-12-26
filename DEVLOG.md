@@ -1,5 +1,44 @@
 # TrussWorks dev log
 
+## v1.4 — fire & heat destruction sandbox (2026-12-26)
+
+Cayden: "add some kind of way to set a bridge or structure ablaze and the
+heat would make beams weaker... set the wood on fire and it would burn,
+become weaker or thinner and slowly crumble... or a blowtorch on part of
+it... I'm just asking you to create a destruction sandbox... realistic for
+simulating structures but also just a fun game too."
+
+### Added
+
+- Tools in "Give it hell" + test panel (findable, touch + keys):
+  🔥 Ignite (F, click/drag along members), ♨ Blowtorch (B, hold, flame
+  cone + sparks, heats far faster than ambient fire, cuts steel if held),
+  💧 Water (W, hold to spray/douse/cool), 🧯 Douse all.
+- Per-member thermal state: temp (normalized, ~0.75 ≈ steel at half
+  yield like real ~600C steel), burn (fuel consumed), char, wet,
+  heat/perm/cut damage. Heat capacity + stiffness multipliers feed the
+  real failure calc and solver tangent; burning members flex/sag more.
+- Materials: wood ignites/burns/thins/weakens/crumbles to charred debris
+  (never disappears); rope burns fast; deck burns slow; steel/cable
+  don't ignite, glow dull-red→orange→yellow-white, weaken hot, cool and
+  recover most strength (slight permanent loss if overheated long);
+  concrete spalls slowly, doesn't burn.
+- Spread: conduction through shared nodes (steel conducts fastest) +
+  radiant heating of nearby members, wind-biased downwind.
+  Advanced → Test: fire spread toggle + intensity slider.
+- Particles: flames/embers/smoke/sparks/water, capped pool (900),
+  wind drift, 2D+3D projection. Reset clears fire; saves don't persist it.
+
+### Testing done for v1.4
+
+- Headless suite extended (see SPEC-CHECKLIST v1.4): burn capacity loss,
+  crumble unloaded, spread on/off, steel heat/weaken/cool/recover,
+  torch speed + cut, concrete slow, rope>wood>deck burn rates, douse +
+  water spray, loaded burning fails sooner, bounds/particle cap.
+  Full suite run 3 times before shipping.
+- Honest limit: game-scaled thermal model, not CFD/FEA; burn/spread
+  rates are first-tuned feel values for Cayden's verdict.
+
 ## v1.3 — material flexing (2026-12-24)
 
 Cayden clarified: "add realistic material flexing", then corrected: not

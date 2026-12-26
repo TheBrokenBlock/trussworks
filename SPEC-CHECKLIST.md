@@ -115,3 +115,17 @@ the goal `GOAL.md` design notes, and Cayden's 2026-12-22 start message.
 - [x] Rope/cable slack sag, straightens under tension
 - [x] Smooth curve rendering 2D + 3D, advanced segment stress + deck dashes follow
 - [x] Smoothed flex (no jitter); physics/failure unchanged
+
+## v1.4 — fire / heat destruction sandbox (2026-12-26)
+
+- [x] 🔥 Ignite tool (F): click/drag members ablaze, touch, auto-starts test
+- [x] ♨ Blowtorch tool (B): hold to heat fast, flame cone, cuts steel
+- [x] 💧 Water tool (W) + 🧯 Douse all: douse/cool, wet re-ignition delay
+- [x] Wood/rope/deck burn, thin, char, weaken, sag more, crumble to debris
+- [x] Steel/cable heat + glow + weaken, cool + recover, never ignite
+- [x] Concrete slow spalling heat damage, never burns
+- [x] Fire spread: shared-node conduction + radiant, wind-biased
+- [x] Advanced → Test: fire spread toggle + intensity slider
+- [x] Heat weakening in real failure capacity + solver stiffness
+- [x] Flame/ember/smoke/spark/water particles, capped pool, 2D + 3D
+- [x] Reset/rebuild clears fire; saves do not persist fire state
