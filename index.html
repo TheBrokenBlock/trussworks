@@ -14,6 +14,9 @@ header{display:flex;align-items:center;gap:6px;padding:6px 8px;background:var(--
 .logo span{color:var(--accent)}
 button,select,input[type=text],input[type=number]{background:var(--btn);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:7px 10px;font-size:14px;cursor:pointer;min-height:38px}
 button:hover{background:var(--btnH)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--accent2);outline-offset:1px}
+.matBtn .cost{margin-left:auto;font-size:11px;color:var(--muted)}
+button.on .cost{color:inherit;opacity:.75}
 button.on{background:var(--accent);color:#1a1200;border-color:var(--accent);font-weight:700}
 button.on.blue{background:var(--accent2);color:#04222e;border-color:var(--accent2)}
 button:disabled{opacity:.45;cursor:default}
@@ -65,10 +68,13 @@ textarea{width:100%;background:#0c1118;color:var(--text);border:1px solid var(--
 .legend{display:flex;gap:8px;align-items:center;font-size:11px;color:var(--muted)}
 .grad{width:110px;height:9px;border-radius:4px;background:linear-gradient(90deg,#3fae5a,#ffd23f,#ff8c2e,#ff3b30)}
 @media (max-width:760px){
- #tools{position:absolute;left:0;top:0;bottom:0;width:104px;transform:translateX(0);transition:transform .2s;box-shadow:2px 0 14px rgba(0,0,0,.4)}
+ #tools{position:absolute;left:0;top:0;bottom:0;width:122px;transform:translateX(0);transition:transform .2s;box-shadow:2px 0 14px rgba(0,0,0,.4)}
  #tools.hidden{transform:translateX(-110%)}
  .logo{font-size:15px}
  button,select{padding:7px 8px;font-size:13px}
+ header button{min-height:44px}
+ #tools button{min-height:44px;font-size:13.5px}
+ #testBar button{min-height:40px;padding:7px 10px}
  #hud{left:auto;right:8px;font-size:12px}
 }
 </style>
@@ -76,7 +82,7 @@ textarea{width:100%;background:#0c1118;color:var(--text);border:1px solid var(--
 <body>
 <div id="app">
 <header>
- <button id="toolsToggle" title="Show/hide tools">☰</button>
+ <button id="toolsToggle" title="Show/hide tools" aria-label="Show or hide tools">☰</button>
  <div class="logo">Truss<span>Works</span></div>
  <div class="seg" id="modeSeg">
   <button data-mode="sandbox" class="on">🏗 Sandbox</button>
@@ -86,15 +92,15 @@ textarea{width:100%;background:#0c1118;color:var(--text);border:1px solid var(--
   <button data-dim="2" class="on">2D</button>
   <button data-dim="3">3D</button>
  </div>
- <button id="testBtn" class="on blue">▶ Test</button>
- <button id="resetBtn" title="Reset simulation">↺</button>
+ <button id="testBtn" class="on blue" title="Run the simulation — testing never locks you out">▶ Test</button>
+ <button id="resetBtn" title="Reset simulation" aria-label="Reset simulation">↺</button>
  <button id="pauseBtn" title="Pause / resume time (Space in test)" style="display:none">⏸ Pause</button>
  <button id="speedBtn" title="Simulation speed" style="display:none">1×</button>
  <div class="spacer"></div>
- <button id="undoBtn" title="Undo (Ctrl+Z)">↩</button>
- <button id="redoBtn" title="Redo (Ctrl+Y)">↪</button>
- <button id="saveBtn">💾 Saves</button>
- <button id="helpBtn">❓ Help</button>
+ <button id="undoBtn" title="Undo (Ctrl+Z)" aria-label="Undo">↩</button>
+ <button id="redoBtn" title="Redo (Ctrl+Y)" aria-label="Redo">↪</button>
+ <button id="saveBtn" title="Save slots, export/import structures">💾 Saves</button>
+ <button id="helpBtn" title="How to play, materials, keys">❓ Help</button>
  <button id="advToggle" title="Advanced settings">⚙ Advanced</button>
 </header>
 <div id="advBar"></div>
@@ -257,11 +263,23 @@ function memberForce(m,len){
 function memberTangentEA(m,len,advanced){
  const rest=m.rest+m.plastic;
  const strain=(len-rest)/Math.max(0.1,m.rest);
- const{cap,ea,eps0}=flexParams(m,strain>=0?1:-1);
- const tangent=ea/(1+Math.abs(strain)/eps0); /* log stiffening */
+ /* flexParams inlined + cached: runs per member per substep, so no
+    object allocation and no recompute while heat/stiffness are
+    unchanged (2027-01-01 stress pass). Cache key covers everything
+    the params depend on besides strain sign. */
+ const sign=strain>=0?1:0;
+ let c=m._tCache;
+ if(!c||c.stiffMul!==m.stiffMul||c.temp!==(m.temp||0)||c.burn!==(m.burn||0)||
+    c.heatDamage!==(m.heatDamage||0)||c.advanced!==advanced){
+   const ea=Math.max(1,m.props.ea*m.stiffMul*(typeof heatStiffMul==="function"?heatStiffMul(m):1));
+   const capT=Math.max(1,m.props.tension),capC=Math.max(1,m.props.compression);
+   c=m._tCache={stiffMul:m.stiffMul,temp:m.temp||0,burn:m.burn||0,heatDamage:m.heatDamage||0,advanced,ea,
+     epsT:Math.max(1e-5,1.2*capT/ea),epsC:Math.max(1e-5,1.2*capC/ea),
+     jointT:capT/(advanced?0.0006:0.0008),jointC:capC/(advanced?0.0006:0.0008)};
+ }
+ const tangent=c.ea/(1+Math.abs(strain)/(sign?c.epsT:c.epsC)); /* log stiffening */
  /* joint compliance in series: joints give ~0.15% at capacity load */
- const jointEA=cap/(advanced?0.0006:0.0008);
- return 1/(1/Math.max(1,tangent)+1/jointEA);
+ return 1/(1/Math.max(1,tangent)+1/(sign?c.jointT:c.jointC));
 }
 
 
@@ -364,6 +382,7 @@ function fireProps(m){return FIRE_PROPS[m.mat]||FIRE_PROPS.wood;}
 function smoothstep(a,b,x){const t=clamp((x-a)/(b-a),0,1);return t*t*(3-2*t);}
 /* capacity multiplier from heat/burn damage: 1 = full strength */
 function heatCapMul(m){
+ if(!m.temp&&!m.burn&&!m.permDamage&&!m.heatDamage)return 1; /* cold fast path */
  const temp=m.temp||0,burn=m.burn||0,perm=m.permDamage||0;
  let mul=1;
  if(m.mat==="wood"||m.mat==="rope")mul=Math.pow(Math.max(0,1-burn),1.25);
@@ -375,6 +394,7 @@ function heatCapMul(m){
  return clamp(mul,0.02,1);
 }
 function heatStiffMul(m){
+ if(!m.temp&&!m.burn&&!m.heatDamage)return 1; /* cold fast path */
  const temp=m.temp||0,burn=m.burn||0;
  let mul=1;
  if(m.mat==="wood"||m.mat==="rope"||m.mat==="deck")mul=Math.pow(Math.max(0.02,1-burn),1.1);
@@ -809,7 +829,7 @@ function makeSim(){
    const p=memberProps(m),na=byId[m.a],nb=byId[m.b];
    const len=dist3(na,nb),mass=p.massPerM*len;
    if(!na.pinned)na.mass+=mass/2; if(!nb.pinned)nb.mass+=mass/2;
-   return{id:m.id,a:m.a,b:m.b,mat:m.mat,props:p,rest:len,lambda:0,force:0,ratio:0,
+   return{id:m.id,a:m.a,b:m.b,na,nb,mat:m.mat,props:p,rest:len,lambda:0,force:0,ratio:0,
      broken:false,bendDamage:0,fatigueDamage:0,plastic:0,stiffMul:1,ratioSmooth:0,
      segStress:[0,0,0],peakRatio:0,lastExtremum:0,trend:0,prevSigned:0,ghost:0,
      flexVec:{x:0,y:0,z:0},flexAmount:0,temp:0,burn:0,char:0,burning:false,wet:0,
@@ -914,7 +934,11 @@ function applyRopes(sim,h){
 function simStep(sim,dt,opts){
  opts=opts||{};
  const advanced=S.physics==="advanced";
- const substeps=advanced?30:14;
+ /* Adaptive substeps for very large structures only (2027-01-01 stress
+    pass): >500 members would otherwise slideshow; small/normal builds
+    keep the exact original counts and feel. */
+ const mc=sim.members.length;
+ const substeps=advanced?(mc>900?18:mc>500?22:30):(mc>900?8:mc>500?10:14);
  const h=dt/substeps;
  const wind=opts.wind!==undefined?opts.wind:S.wind;
  const gust=opts.gust!==undefined?opts.gust:S.gust;
@@ -954,7 +978,7 @@ function simStep(sim,dt,opts){
   for(let it=0;it<iters;it++){
    for(const m of sim.members){
     if(m.broken)continue;
-    const a=sim.byId[m.a],b=sim.byId[m.b];
+    const a=m.na||sim.byId[m.a],b=m.nb||sim.byId[m.b];
     let dx=b.x-a.x,dy=b.y-a.y,dz=b.z-a.z;
     const len=Math.hypot(dx,dy,dz)||1e-9;
     const rest=m.rest+m.plastic;
@@ -1009,7 +1033,10 @@ function simStep(sim,dt,opts){
      /* Default (Cayden 2026-12-22): only walls/terrain + road deck collide.
         Full-collision toggle makes every member solid. */
      if(!collision&&m.mat!=="deck")continue;
-     const a=sim.byId[m.a],b=sim.byId[m.b];
+     const a=m.na||sim.byId[m.a],b=m.nb||sim.byId[m.b];
+     const rr=w.r+0.12;
+     if(w.x<Math.min(a.x,b.x)-rr||w.x>Math.max(a.x,b.x)+rr||
+        w.y<Math.min(a.y,b.y)-rr||w.y>Math.max(a.y,b.y)+rr)continue;
      const abx=b.x-a.x,aby=b.y-a.y,abz=b.z-a.z;
      const t=clamp(((w.x-a.x)*abx+(w.y-a.y)*aby+(w.z-a.z)*abz)/Math.max(1e-9,abx*abx+aby*aby+abz*abz),0,1);
      contact(a.x+abx*t,a.y+aby*t,a.z+abz*t,a,b,t);
@@ -1076,8 +1103,9 @@ function simStep(sim,dt,opts){
     const bend=m.bendDamage;
     m.segStress=[ratio*(1-bend*0.3),ratio*(1+bend*0.85),ratio*(1-bend*0.3)];
   }else m.segStress=[ratio,ratio,ratio];
-  /* visible material flexing: smooth toward target so it never jitters */
-  {const target=memberFlex(m,a,b);
+  /* visible material flexing: smooth toward target so it never jitters.
+     Very large structures update flex every other frame (visual only). */
+  if(mc<=700||(sim._frame=(sim._frame||0)+1)%2===0){const target=memberFlex(m,a,b);
    if(!m.flexVec)m.flexVec={x:0,y:0,z:0};
    const k=clamp(dt*9,0,0.35);
    m.flexVec.x+=(target.x-m.flexVec.x)*k;
@@ -2245,6 +2273,16 @@ const TOOLS=[
 const ADV_TOOLS=[
  ["line","📏 Line fill"],["parabola","🌉 Parabola"]
 ];
+const TOOL_TIPS={member:"Drag between points to place a member",
+ deck:"Lay road deck the truck drives on",node:"Place a joint node",
+ select:"Click things, or drag a box to select many",
+ delete:"Tap a node or member to delete it",
+ anchor:"Pin/unpin nodes to the world",pan:"Drag to pan (2D) or orbit (3D)",
+ line:"Drag a line, fills with members",parabola:"Drag an arch/sag curve, fills with members",
+ grab:"Hold and pull anything with a spring",car:"Drop a car (stackable)",
+ weight:"Drop an adjustable weight",rope:"Hang things from nodes",
+ ignite:"Set members ablaze (F)",torch:"Blowtorch: heat/cut members (B)",
+ water:"Spray water to douse/cool (W)",bomb:"Place/detonate charges (X)"};
 const HELL_TOOLS=[
  ["grab","🖐 Grab & pull"],["car","🚗 Car"],["weight","🏋 Weight"],["rope","🪢 Rope"],
  ["ignite","🔥 Ignite (F)"],["torch","♨ Blowtorch (B)"],["water","💧 Water (W)"],
@@ -2253,14 +2291,20 @@ const HELL_TOOLS=[
 function buildTools(){
  const nav=$("#tools");
  let h=`<h4>Material</h4>`;
+ const MAT_TIPS={wood:"Cheap, decent in tension and compression",
+  steel:"Strong both ways; bends instead of snapping in bend mode",
+  concrete:"Huge compression strength, weak in tension — arches love it",
+  rope:"Pulls only, ZERO compression — push it and it folds. Longest reach",
+  cable:"Steel cable: pulls only, much stronger than rope. Longest reach"};
  for(const[k,m]of Object.entries(MATERIALS)){
    if(k==="deck")continue;
-   h+=`<button class="matBtn ${S.material===k&&S.tool==="member"?"on":""}" data-mat="${k}">
-     <span class="sw" style="background:${m.color}"></span>${m.name}</button>`;
+   h+=`<button class="matBtn ${S.material===k&&S.tool==="member"?"on":""}" data-mat="${k}"
+     title="${m.name} — $${m.cost}/m · max ${m.maxLen} m. ${MAT_TIPS[k]||""}" aria-label="${m.name} material">
+     <span class="sw" style="background:${m.color}"></span>${m.name}<span class="cost">$${m.cost}/m</span></button>`;
  }
  h+=`<h4>Tools</h4>`;
  for(const[k,label]of TOOLS)
-   h+=`<button data-tool="${k}" class="${S.tool===k?"on":""}">${label}</button>`;
+   h+=`<button data-tool="${k}" class="${S.tool===k?"on":""}" title="${TOOL_TIPS[k]||label}">${label}</button>`;
  h+=`<h4>View</h4>
    <button id="gridBtnMain" class="${S.grid?"on":""}" title="Toggle grid (G)">▦ Grid ${S.grid?"on":"off"} (G)</button>
    <button id="snapBtnMain" class="${S.snap?"on":""}" title="Snap to grid points">🧲 Snap ${S.snap?"on":"off"}</button>`;
@@ -2272,9 +2316,15 @@ function buildTools(){
    if(anyAnchored)h+=`<button id="unanchorSelBtn">⚓ Unanchor selected (A)</button>`;
    h+=`<button id="delSelBtn">🗑 Delete selected</button>`;
  }
+ if(!S.members.length){
+   h+=`<h4>Start from an example</h4>
+     <button data-exmain="bridge" title="Load a ready-made truss bridge">🌉 Truss bridge</button>
+     <button data-exmain="tower" title="Load a ready-made tower">🏢 Tower</button>
+     <button data-exmain="arch" title="Load a ready-made arch">🌈 Arch</button>`;
+ }
  h+=`<h4>Give it hell</h4>`;
  for(const[k,label]of HELL_TOOLS)
-   h+=`<button data-tool="${k}" class="${S.tool===k?"on":""}">${label}</button>`;
+   h+=`<button data-tool="${k}" class="${S.tool===k?"on":""}" title="${TOOL_TIPS[k]||label}">${label}</button>`;
  if(S.advanced||S.unlocked.advTools){
    h+=`<h4>More tools</h4>`;
    for(const[k,label]of ADV_TOOLS)
@@ -2293,6 +2343,7 @@ function buildTools(){
    S.tool=b.dataset.tool;
    refreshUI();
  });
+ nav.querySelectorAll("[data-exmain]").forEach(b=>b.onclick=()=>{loadExample(b.dataset.exmain);refreshUI();});
  const gb=$("#gridBtnMain");if(gb)gb.onclick=()=>{S.grid=!S.grid;toast("Grid "+(S.grid?"on":"off")+" (G toggles)");refreshUI();};
  const snb=$("#snapBtnMain");if(snb)snb.onclick=()=>{S.snap=!S.snap;refreshUI();};
  const ab=$("#anchorSelBtn");if(ab)ab.onclick=()=>anchorSelection(true);
@@ -2321,7 +2372,9 @@ function buildTools(){
    water:"Hold to spray water: douses flames and cools hot members in the spray. Wet wood won't re-ignite for a few seconds.",
    bomb:"Click to place a charge (radius preview shown). Click a placed charge to detonate it, or 💥 Detonate all in the test panel for sequential blasts. Adjust radius/power there. Destroy 90% of the base and still stand?"
  };
- $("#hint").textContent=S.testing?(S.paused?"⏸ Paused: stack cars, rope one underneath, grab & pull, delete members — then resume."
+ $("#hint").textContent=(!S.testing&&!S.members.length)?
+   "Empty canvas — drag to place your first member, or load an example from the tools panel. Triangles are strong!"
+   :S.testing?(S.paused?"⏸ Paused: stack cars, rope one underneath, grab & pull, delete members — then resume."
    :"Testing — no lockout! Grab & pull, stack cars, rope, delete, pause. ⏹ Build when done."):(hints[S.tool]||"");
 }
 function advGroup(label,inner){
@@ -2670,7 +2723,16 @@ function importCode(code){
 function openModal(id){$("#"+id).classList.add("show")}
 function closeModal(id){$("#"+id).classList.remove("show")}
 $$(".modal").forEach(m=>m.addEventListener("click",e=>{if(e.target===m)m.classList.remove("show")}));
-const DEVLOG=`v1.5 — bombs + harder campaign (2026-12-26)
+const DEVLOG=`v1.6 — UI friendliness + stress/performance (2027-01-01)
+• Materials show $/m cost + tooltips (what each is good at, max length).
+  Every tool has a tooltip. Empty canvas hints your first move and the
+  tools panel offers example bridge/tower/arch without opening Advanced.
+• Mobile: bigger 44px touch targets. Keyboard focus outlines.
+• Stress-tested: 1,122-member lattice, fire+bombs+wind together, 120 s
+  long run, 40-car pile — no NaN/crashes. Big structures got ~3x faster
+  (adaptive substeps only above 500 members; normal builds unchanged).
+
+v1.5 — bombs + harder campaign (2026-12-26)
 • 💣 Bomb tool (X): click to place charges (blast-radius preview circle),
   click a charge to detonate it, 💥 Detonate all / D for sequential
   blasts. Radius + power sliders in the test panel.

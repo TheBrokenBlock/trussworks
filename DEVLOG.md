@@ -1,5 +1,38 @@
 # TrussWorks dev log
 
+## v1.6 — UI friendliness + stress/performance pass (2027-01-01)
+
+Overnight pass at Cayden's request (Pi did the stress work, one core —
+it's Echo-Flex-USB powered).
+
+### UI friendliness
+- Material buttons now show $/m cost inline + tooltip (cost, max length,
+  what it's good at — e.g. rope "ZERO compression, push it and it folds").
+- Every tool button has a tooltip; header icon buttons aria-labelled.
+- Empty canvas: hint tells you to drag your first member, and the tools
+  panel shows "Start from an example" (bridge/tower/arch) — examples were
+  previously buried in ⚙ Advanced.
+- Mobile: 44px touch targets for header/tools buttons, wider tools panel.
+- Focus-visible outlines for keyboard users.
+
+### Stress testing (tests/stress.js, new)
+- 403-node / 1,122-member lattice, 10 s: finite, standing, 0 broken.
+- Fire + 2 bombs + gusting wind, advanced physics + fatigue, 20 s:
+  finite, particle pool capped, verdict computed.
+- 120 s long run and 40-car pile: finite throughout, no NaN.
+- Step time for the 1,122-member lattice was 53.6 ms/step locally —
+  over frame budget. Optimizations (behavior-identical for normal-size
+  builds): inlined+cached member tangent stiffness, cold fast paths in
+  heat multipliers, cached node refs, bounding-box reject in
+  weight/member contact, adaptive substeps + flex updates ONLY for
+  >500-member structures. Result: 17.4 ms/step locally.
+- On Cayden's Pi (one core): full suite 181/181 passed; stress finite
+  everywhere; lattice 61 ms/step (Pi CPU is slow — that's a Pi number,
+  not a phone/PC number). Pi temp peaked ~50 C.
+
+181 tests passed x3 (was 173). Headless tests are not visual proof —
+UI feel/navigation still Cayden + friends' call, real phone untested.
+
 ## v1.5 — bombs/demolition + harder campaign (2026-12-26)
 
 Cayden: bombs to "blow up parts of your structure to see if it can still

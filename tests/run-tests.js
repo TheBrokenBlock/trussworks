@@ -919,5 +919,17 @@ console.log("== v1.5 harder levels campaign ==");
    "cost="+t.cost+" topY="+t.topY.toFixed(1)+" "+(t.sim.blastStats?JSON.stringify(t.sim.blastStats):""));
 }
 
+console.log("== ui friendliness (v1.6) ==");
+{
+ check("material buttons show $/m cost + tooltip",html.includes('class="cost"')&&html.includes("MAT_TIPS"));
+ check("tool buttons have tooltips",html.includes("TOOL_TIPS"));
+ check("empty-state examples in tools panel",html.includes("data-exmain")&&html.includes("Start from an example"));
+ check("empty-canvas hint",html.includes("Empty canvas"));
+ check("mobile touch targets >=44px",html.includes("#tools button{min-height:44px"));
+ check("focus-visible outlines",html.includes("focus-visible"));
+ check("header icon buttons aria-labelled",html.includes('aria-label="Undo"')&&html.includes('aria-label="Reset simulation"'));
+ check("adaptive substeps only for large structures",html.includes("mc>900?8:mc>500?10:14"));
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail?1:0);

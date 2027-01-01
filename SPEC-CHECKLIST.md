@@ -141,3 +141,11 @@ the goal `GOAL.md` design notes, and Cayden's 2026-12-22 start message.
 - [x] Material-restricted levels enforced; twin-vehicle level
 - [x] Scripted blast/fire event levels (Demolition Day, Firebreak, 90% Base)
 - [x] Reference builds verified in budget (see DEVLOG v1.5 honesty note)
+
+## v1.6 additions (2027-01-01)
+- [x] Material cost ($/m) + tooltips in tools panel; tool tooltips
+- [x] Empty-state example loaders + first-move hint (progressive UI)
+- [x] Mobile 44px touch targets; focus-visible outlines; aria labels
+- [x] Stress harness tests/stress.js (large lattice, combined
+      fire/bombs/wind, 120 s long run, object pile, NaN checks)
+- [x] Large-structure performance: adaptive substeps >500 members only
